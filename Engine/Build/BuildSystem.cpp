@@ -308,6 +308,22 @@ int main(int argc, char** argv)
             const EntityId child = editable.CreateEntity("Child");
             if (!editable.SetParent(child, object, &error))
                 return false;
+            const EntityId canvasId = editable.CreateEntity("Canvas");
+            SceneEntity* canvas = editable.FindEntity(canvasId);
+            canvas->Canvas = CanvasComponent{};
+            canvas->Canvas->ReferenceResolution = { 1600.0f, 900.0f };
+            canvas->RectTransform = RectTransformComponent{};
+            const EntityId buttonId = editable.CreateEntity("PlayButton");
+            SceneEntity* button = editable.FindEntity(buttonId);
+            button->RectTransform = RectTransformComponent{};
+            button->RectTransform->AnchoredPosition = { 40.0f, -25.0f };
+            button->UIImage = UIImageComponent{};
+            button->UIText = UITextComponent{};
+            button->UIText->Text = "PLAY";
+            button->UIButton = UIButtonComponent{};
+            if (!editable.SetParent(buttonId, canvasId, &error))
+                return false;
+            if (playMode) editable.ClearSkybox();
             if (!editable.Save(file.string(), error))
                 return false;
 
@@ -325,9 +341,26 @@ int main(int argc, char** argv)
                 error = "Hierarchy was lost when restoring a scene.";
                 return false;
             }
+            if ((!playMode && !loaded.GetSkybox()) || (playMode && loaded.GetSkybox()))
+            {
+                error = "Default or disabled skybox state was not preserved.";
+                return false;
+            }
             if (std::fabs(restored->Transform.LocalTransform.Position.X - 1.0f) > 0.001f)
             {
                 error = "Scene transform roundtrip failed.";
+                return false;
+            }
+            const SceneEntity* restoredCanvas = loaded.FindEntityByName("Canvas");
+            const SceneEntity* restoredButton = loaded.FindEntityByName("PlayButton");
+            if (!restoredCanvas || !restoredCanvas->Canvas || !restoredCanvas->RectTransform ||
+                std::fabs(restoredCanvas->Canvas->ReferenceResolution.X - 1600.0f) > 0.001f ||
+                !restoredButton || restoredButton->Parent != restoredCanvas->Id ||
+                !restoredButton->RectTransform || !restoredButton->UIImage ||
+                !restoredButton->UIText || restoredButton->UIText->Text != "PLAY" ||
+                !restoredButton->UIButton)
+            {
+                error = "Canvas UI components were lost when restoring a scene.";
                 return false;
             }
 

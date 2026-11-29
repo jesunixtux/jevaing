@@ -2,6 +2,8 @@
 
 #ifdef _WIN32
 #include "../Platform/Windows/WindowsWindow.h"
+#else
+#include "../Platform/Headless/HeadlessWindow.h"
 #endif
 
 namespace Jevaing::Internal
@@ -13,7 +15,7 @@ namespace Jevaing::Internal
 #ifdef _WIN32
         window = std::make_unique<Jevaing::Platform::WindowsWindow>();
 #else
-        return nullptr;
+        window = std::make_unique<Jevaing::Platform::HeadlessWindow>();
 #endif
 
         if (!window->Initialize(config))

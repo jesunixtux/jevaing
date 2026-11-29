@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include "Assets.h"
 #include "Types.h"
@@ -33,5 +34,12 @@ namespace Jevaing
             const Vec2& size,
             const Color& tint
         ) = 0;
+
+        virtual void DrawText2D(
+            const std::string& text,
+            const Vec2& center,
+            float height,
+            const Color& color
+        );
     };
 }

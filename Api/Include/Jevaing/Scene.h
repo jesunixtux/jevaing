@@ -21,6 +21,11 @@ namespace Jevaing
         std::optional<CameraComponent> Camera;
         std::optional<MeshRendererComponent> MeshRenderer;
         std::optional<SpriteRenderer2DComponent> SpriteRenderer2D;
+        std::optional<CanvasComponent> Canvas;
+        std::optional<RectTransformComponent> RectTransform;
+        std::optional<UIImageComponent> UIImage;
+        std::optional<UITextComponent> UIText;
+        std::optional<UIButtonComponent> UIButton;
         std::optional<RigidBody2DComponent> RigidBody2D;
         std::optional<BoxCollider2DComponent> BoxCollider2D;
         std::optional<CircleCollider2DComponent> CircleCollider2D;

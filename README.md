@@ -238,6 +238,32 @@ cmake --build build-nophysics --config Debug
 
 `JEVAING_BUILD_EDITOR=OFF` avoids fetching/compiling Dear ImGui.
 
+### macOS and Linux portability smoke build
+
+The portable core, scene serialization and physics layers can be compiled on
+macOS and Linux without Win32 or DirectX. These presets intentionally use the
+null renderer and headless window until the native Metal/Vulkan UI backends are
+implemented:
+
+```bash
+# Apple Silicon Mac
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64
+./bin/Release/JevaingSandbox --renderer null --frames 2
+
+# Universal macOS binary (Apple Silicon + Intel)
+cmake --preset macos-universal
+cmake --build --preset macos-universal
+
+# Linux x64
+cmake --preset linux-x64
+cmake --build --preset linux-x64
+./bin/Release/JevaingSandbox --renderer null --frames 2
+```
+
+This validates portability of the engine core; it does not claim that the
+graphical editor or GPU renderer is already native on those platforms.
+
 ## Validation Checklist
 
 Automated:
@@ -278,12 +304,13 @@ Until step 4 is confirmed by the user, Xbox remains **PENDING HARDWARE VALIDATIO
 
 ## Current Limitations
 
-- Scene View is MVP editor drawing, not final embedded runtime render target.
-- No prefab system, scripting, asset database, thumbnails, gizmos, animation editor or material editor.
+- Scene View uses an editor preview renderer, not yet the final embedded runtime render target.
+- Transform and orientation gizmos are available; local/global coordinates, multi-selection and vertex snapping remain pending.
+- No prefab system, scripting, animation editor or full material editor.
 - Xbox Dev Mode/UWP packaging is environment-gated and not hardware-verified.
 - Xbox GDK targets are detection/preparation only.
 - Dynamic physics bodies under parent entities remain rejected.
-- Vulkan, Metal, Linux and macOS backends are placeholders.
+- macOS/Linux core builds are supported headlessly; native Metal/Vulkan rendering and the graphical editor remain pending.
 
 ## License
 

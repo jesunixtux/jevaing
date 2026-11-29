@@ -398,7 +398,7 @@ namespace Jevaing
     }
 
     Scene::Scene(std::string name)
-        : m_name(std::move(name))
+        : m_name(std::move(name)), m_skybox(Skybox{})
     {
     }
 
@@ -686,6 +686,7 @@ namespace Jevaing
     void Scene::Render(Graphics2D& graphics)
     {
         std::vector<const SceneEntity*> sprites;
+        std::vector<const SceneEntity*> uiElements;
 
         for (const SceneEntity& entity : m_entities)
         {
@@ -693,6 +694,8 @@ namespace Jevaing
             {
                 sprites.push_back(&entity);
             }
+            if (entity.RectTransform && (entity.UIImage || entity.UIText))
+                uiElements.push_back(&entity);
         }
 
         std::sort(
@@ -714,6 +717,58 @@ namespace Jevaing
                 sprite.Size,
                 sprite.Tint
             );
+        }
+
+        auto owningCanvas = [&](const SceneEntity& element) -> const CanvasComponent*
+        {
+            const SceneEntity* current = &element;
+            for (size_t depth = 0; current && depth <= m_entities.size(); ++depth)
+            {
+                if (current->Canvas) return &*current->Canvas;
+                current = current->Parent == InvalidEntityId
+                    ? nullptr : FindEntity(current->Parent);
+            }
+            return nullptr;
+        };
+        std::stable_sort(uiElements.begin(), uiElements.end(),
+            [&](const SceneEntity* left, const SceneEntity* right)
+            {
+                const CanvasComponent* a = owningCanvas(*left);
+                const CanvasComponent* b = owningCanvas(*right);
+                return (a ? a->SortingOrder : 0) < (b ? b->SortingOrder : 0);
+            });
+        for (const SceneEntity* entity : uiElements)
+        {
+            const CanvasComponent* canvas = owningCanvas(*entity);
+            if (!canvas || canvas->RenderMode == CanvasRenderMode::WorldSpace) continue;
+            const RectTransformComponent& rect = *entity->RectTransform;
+            const Vec2 resolution = {
+                std::max(1.0f, canvas->ReferenceResolution.X),
+                std::max(1.0f, canvas->ReferenceResolution.Y)
+            };
+            const Vec2 anchorCenter = {
+                (rect.AnchorMin.X + rect.AnchorMax.X) * 0.5f,
+                (rect.AnchorMin.Y + rect.AnchorMax.Y) * 0.5f
+            };
+            const Vec2 center = {
+                (anchorCenter.X - 0.5f) * 2.0f + rect.AnchoredPosition.X * 2.0f / resolution.X,
+                (anchorCenter.Y - 0.5f) * 2.0f + rect.AnchoredPosition.Y * 2.0f / resolution.Y
+            };
+            const Vec2 sizePixels = {
+                rect.SizeDelta.X + (rect.AnchorMax.X - rect.AnchorMin.X) * resolution.X,
+                rect.SizeDelta.Y + (rect.AnchorMax.Y - rect.AnchorMin.Y) * resolution.Y
+            };
+            const Vec2 size = {
+                std::fabs(sizePixels.X) * 2.0f / resolution.X,
+                std::fabs(sizePixels.Y) * 2.0f / resolution.Y
+            };
+            if (entity->UIImage)
+                graphics.DrawSprite(entity->UIImage->Texture, center, size,
+                    entity->UIImage->Color);
+            if (entity->UIText)
+                graphics.DrawText2D(entity->UIText->Text, center,
+                    entity->UIText->FontSize * 2.0f / resolution.Y,
+                    entity->UIText->Color);
         }
     }
 
@@ -833,10 +888,12 @@ namespace Jevaing
         file << "scene=" << m_name << "\n";
         if (m_skybox)
         {
-            file << "skybox.zenith=" << ColorToString(m_skybox->Zenith) << "\n"
+            file << "skybox.enabled=1\n"
+                 << "skybox.zenith=" << ColorToString(m_skybox->Zenith) << "\n"
                  << "skybox.horizon=" << ColorToString(m_skybox->Horizon) << "\n"
                  << "skybox.nadir=" << ColorToString(m_skybox->Nadir) << "\n";
         }
+        else file << "skybox.enabled=0\n";
         file << "\n";
 
         for (const SceneEntity& entity : m_entities)
@@ -870,6 +927,9 @@ namespace Jevaing
                         << "mesh.color="
                         << ColorToString(entity.MeshRenderer->MaterialOverride.BaseColor)
                         << "\n";
+                    if (!entity.MeshRenderer->MaterialOverride.BaseColorTexturePath.empty())
+                        file << "mesh.texture="
+                             << entity.MeshRenderer->MaterialOverride.BaseColorTexturePath << "\n";
                 }
             }
 
@@ -880,6 +940,44 @@ namespace Jevaing
                     << "sprite.size=" << Vec2ToString(entity.SpriteRenderer2D->Size) << "\n"
                     << "sprite.tint=" << ColorToString(entity.SpriteRenderer2D->Tint) << "\n"
                     << "sprite.layer=" << entity.SpriteRenderer2D->Layer << "\n";
+            }
+
+            if (entity.Canvas)
+            {
+                file << "canvas.mode=" << static_cast<int>(entity.Canvas->RenderMode) << "\n"
+                     << "canvas.referenceResolution=" << Vec2ToString(entity.Canvas->ReferenceResolution) << "\n"
+                     << "canvas.match=" << entity.Canvas->MatchWidthOrHeight << "\n"
+                     << "canvas.pixelPerfect=" << (entity.Canvas->PixelPerfect ? 1 : 0) << "\n"
+                     << "canvas.sortingOrder=" << entity.Canvas->SortingOrder << "\n";
+            }
+            if (entity.RectTransform)
+            {
+                file << "rect.anchorMin=" << Vec2ToString(entity.RectTransform->AnchorMin) << "\n"
+                     << "rect.anchorMax=" << Vec2ToString(entity.RectTransform->AnchorMax) << "\n"
+                     << "rect.pivot=" << Vec2ToString(entity.RectTransform->Pivot) << "\n"
+                     << "rect.position=" << Vec2ToString(entity.RectTransform->AnchoredPosition) << "\n"
+                     << "rect.size=" << Vec2ToString(entity.RectTransform->SizeDelta) << "\n";
+            }
+            if (entity.UIImage)
+            {
+                file << "uiimage.texture=" << entity.UIImage->TexturePath << "\n"
+                     << "uiimage.color=" << ColorToString(entity.UIImage->Color) << "\n"
+                     << "uiimage.preserveAspect=" << (entity.UIImage->PreserveAspect ? 1 : 0) << "\n"
+                     << "uiimage.raycast=" << (entity.UIImage->RaycastTarget ? 1 : 0) << "\n";
+            }
+            if (entity.UIText)
+            {
+                file << "uitext.text=" << entity.UIText->Text << "\n"
+                     << "uitext.color=" << ColorToString(entity.UIText->Color) << "\n"
+                     << "uitext.fontSize=" << entity.UIText->FontSize << "\n"
+                     << "uitext.raycast=" << (entity.UIText->RaycastTarget ? 1 : 0) << "\n";
+            }
+            if (entity.UIButton)
+            {
+                file << "uibutton.interactable=" << (entity.UIButton->Interactable ? 1 : 0) << "\n"
+                     << "uibutton.normalColor=" << ColorToString(entity.UIButton->NormalColor) << "\n"
+                     << "uibutton.highlightedColor=" << ColorToString(entity.UIButton->HighlightedColor) << "\n"
+                     << "uibutton.pressedColor=" << ColorToString(entity.UIButton->PressedColor) << "\n";
             }
 
             if (entity.RigidBody2D)
@@ -1070,6 +1168,19 @@ namespace Jevaing
                     continue;
                 }
 
+                if (key == "skybox.enabled")
+                {
+                    bool enabled = true;
+                    if (!ParseBool(value, enabled))
+                    {
+                        error = ParseError(key, lineNumber, path);
+                        return false;
+                    }
+                    if (enabled) loaded.m_skybox = Skybox{};
+                    else loaded.m_skybox.reset();
+                    continue;
+                }
+
                 if (key == "skybox.zenith" || key == "skybox.horizon" || key == "skybox.nadir")
                 {
                     if (!loaded.m_skybox) loaded.m_skybox.emplace();
@@ -1193,6 +1304,12 @@ namespace Jevaing
                     return false;
                 }
             }
+            else if (key == "mesh.texture")
+            {
+                current->MeshRenderer = current->MeshRenderer.value_or(MeshRendererComponent{});
+                current->MeshRenderer->HasMaterialOverride = true;
+                current->MeshRenderer->MaterialOverride.BaseColorTexturePath = value;
+            }
             else if (key == "sprite.texture")
             {
                 current->SpriteRenderer2D =
@@ -1228,6 +1345,107 @@ namespace Jevaing
                     error = ParseError(key, lineNumber, path);
                     return false;
                 }
+            }
+            else if (key == "canvas.mode")
+            {
+                current->Canvas = current->Canvas.value_or(CanvasComponent{});
+                int mode = 0;
+                if (!ParseInt(value, mode) || mode < 0 || mode > 2)
+                { error = ParseError(key, lineNumber, path); return false; }
+                current->Canvas->RenderMode = static_cast<CanvasRenderMode>(mode);
+            }
+            else if (key == "canvas.referenceResolution")
+            {
+                current->Canvas = current->Canvas.value_or(CanvasComponent{});
+                if (!ParseVec2(value, current->Canvas->ReferenceResolution))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "canvas.match")
+            {
+                current->Canvas = current->Canvas.value_or(CanvasComponent{});
+                if (!ParseFloat(value, current->Canvas->MatchWidthOrHeight))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "canvas.pixelPerfect")
+            {
+                current->Canvas = current->Canvas.value_or(CanvasComponent{});
+                if (!ParseBool(value, current->Canvas->PixelPerfect))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "canvas.sortingOrder")
+            {
+                current->Canvas = current->Canvas.value_or(CanvasComponent{});
+                if (!ParseInt(value, current->Canvas->SortingOrder))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key.rfind("rect.", 0) == 0)
+            {
+                current->RectTransform = current->RectTransform.value_or(RectTransformComponent{});
+                Vec2* target = key == "rect.anchorMin" ? &current->RectTransform->AnchorMin :
+                    key == "rect.anchorMax" ? &current->RectTransform->AnchorMax :
+                    key == "rect.pivot" ? &current->RectTransform->Pivot :
+                    key == "rect.position" ? &current->RectTransform->AnchoredPosition :
+                    key == "rect.size" ? &current->RectTransform->SizeDelta : nullptr;
+                if (!target || !ParseVec2(value, *target))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uiimage.texture")
+            {
+                current->UIImage = current->UIImage.value_or(UIImageComponent{});
+                current->UIImage->TexturePath = value;
+            }
+            else if (key == "uiimage.color")
+            {
+                current->UIImage = current->UIImage.value_or(UIImageComponent{});
+                if (!ParseColor(value, current->UIImage->Color))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uiimage.preserveAspect" || key == "uiimage.raycast")
+            {
+                current->UIImage = current->UIImage.value_or(UIImageComponent{});
+                bool* target = key == "uiimage.preserveAspect"
+                    ? &current->UIImage->PreserveAspect : &current->UIImage->RaycastTarget;
+                if (!ParseBool(value, *target))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uitext.text")
+            {
+                current->UIText = current->UIText.value_or(UITextComponent{});
+                current->UIText->Text = value;
+            }
+            else if (key == "uitext.color")
+            {
+                current->UIText = current->UIText.value_or(UITextComponent{});
+                if (!ParseColor(value, current->UIText->Color))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uitext.fontSize")
+            {
+                current->UIText = current->UIText.value_or(UITextComponent{});
+                if (!ParseFloat(value, current->UIText->FontSize))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uitext.raycast")
+            {
+                current->UIText = current->UIText.value_or(UITextComponent{});
+                if (!ParseBool(value, current->UIText->RaycastTarget))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uibutton.interactable")
+            {
+                current->UIButton = current->UIButton.value_or(UIButtonComponent{});
+                if (!ParseBool(value, current->UIButton->Interactable))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uibutton.normalColor" || key == "uibutton.highlightedColor" ||
+                key == "uibutton.pressedColor")
+            {
+                current->UIButton = current->UIButton.value_or(UIButtonComponent{});
+                Color* target = key == "uibutton.normalColor" ? &current->UIButton->NormalColor :
+                    key == "uibutton.highlightedColor" ? &current->UIButton->HighlightedColor :
+                    &current->UIButton->PressedColor;
+                if (!ParseColor(value, *target))
+                { error = ParseError(key, lineNumber, path); return false; }
             }
             else if (key == "rigidbody2d.type")
             {
@@ -1815,6 +2033,30 @@ namespace Jevaing
                 }
             }
 
+            if (entity.MeshRenderer && entity.MeshRenderer->HasMaterialOverride &&
+                !entity.MeshRenderer->MaterialOverride.BaseColorTexturePath.empty())
+            {
+                const fs::path texturePath = assetPath(
+                    entity.MeshRenderer->MaterialOverride.BaseColorTexturePath);
+                if (texturePath.empty())
+                {
+                    error = "Material texture path escapes asset directory: " +
+                        entity.MeshRenderer->MaterialOverride.BaseColorTexturePath;
+                    return;
+                }
+                std::string loadError;
+                entity.MeshRenderer->MaterialOverride.BaseColorTexture =
+                    Assets::LoadTexture2D(texturePath.string(), &loadError);
+                if (!entity.MeshRenderer->MaterialOverride.BaseColorTexture)
+                {
+                    error = "Entity " + std::to_string(entity.Id) +
+                        " references missing material texture: " +
+                        entity.MeshRenderer->MaterialOverride.BaseColorTexturePath +
+                        " (" + loadError + ")";
+                    return;
+                }
+            }
+
             if (entity.SpriteRenderer2D && !entity.SpriteRenderer2D->TexturePath.empty())
             {
                 const fs::path texturePath = assetPath(entity.SpriteRenderer2D->TexturePath);
@@ -1837,6 +2079,26 @@ namespace Jevaing
                         " (" +
                         loadError +
                         ")";
+                    return;
+                }
+            }
+
+
+            if (entity.UIImage && !entity.UIImage->TexturePath.empty())
+            {
+                const fs::path texturePath = assetPath(entity.UIImage->TexturePath);
+                if (texturePath.empty())
+                {
+                    error = "UI image path escapes asset directory: " + entity.UIImage->TexturePath;
+                    return;
+                }
+                std::string loadError;
+                entity.UIImage->Texture = Assets::LoadTexture2D(texturePath.string(), &loadError);
+                if (!entity.UIImage->Texture)
+                {
+                    error = "Entity " + std::to_string(entity.Id) +
+                        " references missing UI texture: " + entity.UIImage->TexturePath +
+                        " (" + loadError + ")";
                     return;
                 }
             }

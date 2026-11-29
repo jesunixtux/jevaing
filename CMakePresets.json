@@ -1,0 +1,75 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "portable-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "JEVAING_BUILD_EDITOR": "OFF",
+        "JEVAING_BUILD_XBOX_SMOKE_TEST": "OFF",
+        "JEVAING_ENABLE_NATIVE_MODULES": "OFF"
+      }
+    },
+    {
+      "name": "macos-arm64",
+      "displayName": "Jevaing portable core - macOS Apple Silicon",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    },
+    {
+      "name": "macos-universal",
+      "displayName": "Jevaing portable core - macOS Universal",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      }
+    },
+    {
+      "name": "linux-x64",
+      "displayName": "Jevaing portable core - Linux x64",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "macos-arm64",
+      "configurePreset": "macos-arm64",
+      "targets": ["JevaingSandbox"]
+    },
+    {
+      "name": "macos-universal",
+      "configurePreset": "macos-universal",
+      "targets": ["JevaingSandbox"]
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64",
+      "targets": ["JevaingSandbox"]
+    }
+  ]
+}

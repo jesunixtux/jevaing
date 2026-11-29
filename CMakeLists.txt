@@ -183,6 +183,10 @@ if(WIN32)
             d3dcompiler
             xinput
     )
+else()
+    target_sources(JevaingEngine PRIVATE
+        Engine/Platform/Headless/HeadlessWindow.cpp
+    )
 endif()
 
 target_compile_definitions(
@@ -241,6 +245,12 @@ if(JEVAING_BUILD_EDITOR AND WIN32)
         RUNTIME_OUTPUT_DIRECTORY_RELEASE
             "${CMAKE_CURRENT_SOURCE_DIR}/bin/Release"
     )
+endif()
+
+if(JEVAING_BUILD_EDITOR AND NOT WIN32)
+    message(STATUS
+        "JevaingEditor currently requires the Win32/DirectX UI backend. "
+        "The portable engine, serialization and physics targets will still be built.")
 endif()
 
 if(JEVAING_BUILD_XBOX_SMOKE_TEST AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Samples/XboxSmokeTest/CMakeLists.txt")

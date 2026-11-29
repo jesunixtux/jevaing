@@ -29,6 +29,7 @@
 *.VC.opendb
 CMakePresets.json.user
 JevaingEditor.ini
+JevaingEditor-layout-*.ini
 .env
 .env.*
 !.env.example
