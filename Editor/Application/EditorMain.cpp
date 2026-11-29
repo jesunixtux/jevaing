@@ -5,12 +5,15 @@
 #include <Windows.h>
 #include <d3d11.h>
 #include <tchar.h>
+#include <shobjidl.h>
+#include <lunasvg.h>
 
 #include <Jevaing/Jevaing.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -72,6 +75,8 @@ namespace
         std::string NewProjectName = "MyGame";
         std::string NewProjectLocation;
         std::string OpenProjectPath;
+        std::vector<std::string> RecentProjects;
+        std::string HubMessage;
         std::string CurrentScenePath;
         std::string PendingPath;
         std::string ProjectSelectedDirectory;
@@ -79,6 +84,10 @@ namespace
         std::string ProjectSearch;
         float ProjectTileSize = 86.0f;
         std::string NewAssetName = "NewScript.cpp";
+        std::string NewAssetDirectory;
+        std::string NewAssetError;
+        int NewAssetKind = 0;
+        bool OpenNewAssetDialog = false;
         Jevaing::ProjectConfig Project;
         Jevaing::Scene EditScene{"Untitled"};
         Jevaing::Scene PlayScene{"Play"};
@@ -144,6 +153,9 @@ namespace
         ID3D11ShaderResourceView* View = nullptr;
     };
     std::unordered_map<const Jevaing::Texture2D*, EditorTextureView> g_textureViews;
+    std::unordered_map<std::string, std::shared_ptr<const Jevaing::Texture2D>> g_svgIcons;
+    ID3D11ShaderResourceView* GetEditorTextureView(
+        const std::shared_ptr<const Jevaing::Texture2D>& texture);
     EditorState g_editor;
     PendingEditorAction g_pendingAction = PendingEditorAction::None;
     EditorProjectMode g_projectMode = EditorProjectMode::ThreeD;
@@ -155,6 +167,40 @@ namespace
             if (cached.View) cached.View->Release();
         }
         g_textureViews.clear();
+        g_svgIcons.clear();
+    }
+
+    std::filesystem::path EditorIconPath(const char* name)
+    {
+        wchar_t buffer[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) return {};
+        return std::filesystem::path(buffer).parent_path() / "icons" / name;
+    }
+
+    ID3D11ShaderResourceView* GetEditorSvgIcon(const std::filesystem::path& path)
+    {
+        const std::string key = path.string();
+        auto cached = g_svgIcons.find(key);
+        if (cached != g_svgIcons.end()) return GetEditorTextureView(cached->second);
+        auto document = lunasvg::Document::loadFromFile(key);
+        if (!document) return nullptr;
+        auto bitmap = document->renderToBitmap(128, 128);
+        if (bitmap.isNull()) return nullptr;
+        bitmap.convertToRGBA();
+        auto texture = std::make_shared<Jevaing::Texture2D>();
+        texture->SourcePath = key;
+        texture->Width = bitmap.width();
+        texture->Height = bitmap.height();
+        texture->Channels = 4;
+        texture->Format = Jevaing::PixelFormat::Rgba8;
+        texture->Pixels.resize(static_cast<size_t>(texture->Width * texture->Height * 4));
+        for (int row = 0; row < texture->Height; ++row)
+            std::memcpy(texture->Pixels.data() + static_cast<size_t>(row * texture->Width * 4),
+                bitmap.data() + static_cast<size_t>(row * bitmap.stride()),
+                static_cast<size_t>(texture->Width * 4));
+        g_svgIcons.emplace(key, texture);
+        return GetEditorTextureView(texture);
     }
 
     ID3D11ShaderResourceView* GetEditorTextureView(
@@ -454,6 +500,96 @@ namespace
         return twoD > threeD ? EditorProjectMode::TwoD : EditorProjectMode::ThreeD;
     }
 
+    std::filesystem::path RecentProjectsFile()
+    {
+        const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+        if (length > 1)
+        {
+            std::wstring value(length, L'\0');
+            if (GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), length))
+            {
+                value.resize(length - 1);
+                return std::filesystem::path(value) / "Jevaing" / "recent-projects.txt";
+            }
+        }
+        return std::filesystem::temp_directory_path() / "Jevaing" / "recent-projects.txt";
+    }
+
+    void SaveRecentProjects()
+    {
+        const auto path = RecentProjectsFile();
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) return;
+        std::ofstream file(path, std::ios::trunc);
+        for (const auto& project : g_editor.RecentProjects)
+            file << project << '\n';
+    }
+
+    void LoadRecentProjects()
+    {
+        std::ifstream file(RecentProjectsFile());
+        std::string path;
+        while (std::getline(file, path) && g_editor.RecentProjects.size() < 10)
+            if (!path.empty() && std::find(g_editor.RecentProjects.begin(),
+                g_editor.RecentProjects.end(), path) == g_editor.RecentProjects.end())
+                g_editor.RecentProjects.push_back(path);
+    }
+
+    std::optional<std::filesystem::path> BrowseProjectPath(bool folder,
+        const std::filesystem::path& initial)
+    {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return std::nullopt;
+        IFileOpenDialog* dialog = nullptr;
+        std::optional<std::filesystem::path> result;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dialog))))
+        {
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+            dialog->SetTitle(folder ? L"Choose a project folder" :
+                L"Choose jevaing.project");
+            if (!folder)
+            {
+                const COMDLG_FILTERSPEC filter[] = { { L"Jevaing project", L"*.project" } };
+                dialog->SetFileTypes(1, filter);
+                dialog->SetFileName(L"jevaing.project");
+            }
+            const auto start = std::filesystem::is_directory(initial) ? initial :
+                initial.parent_path();
+            if (!start.empty() && std::filesystem::is_directory(start))
+            {
+                IShellItem* item = nullptr;
+                if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr,
+                    IID_PPV_ARGS(&item))))
+                {
+                    dialog->SetFolder(item);
+                    item->Release();
+                }
+            }
+            if (SUCCEEDED(dialog->Show(g_hwnd)))
+            {
+                IShellItem* item = nullptr;
+                if (SUCCEEDED(dialog->GetResult(&item)))
+                {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+                    {
+                        result = std::filesystem::path(path);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+            }
+            dialog->Release();
+        }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        return result;
+    }
+
     bool LoadProject(const std::string& projectPath)
     {
         std::string error;
@@ -461,6 +597,7 @@ namespace
 
         if (!Jevaing::Project::Load(projectPath, config, error))
         {
+            g_editor.HubMessage = error;
             Jevaing::Internal::Logger::Error(error);
             return false;
         }
@@ -471,6 +608,7 @@ namespace
 
         if (!scene.Load(scenePath, Jevaing::Project::ResolvePath(config, config.AssetRoot), error))
         {
+            g_editor.HubMessage = error;
             Jevaing::Internal::Logger::Error(error);
             return false;
         }
@@ -496,6 +634,13 @@ namespace
         g_editor.BuildSettings.StartupScene = config.StartupScene;
         g_editor.BuildSettings.ScenesInBuild = { config.StartupScene };
         g_editor.BuildSettings.TrustProjectBuildScripts = false;
+        const std::string recent = std::filesystem::absolute(projectPath).string();
+        g_editor.RecentProjects.erase(std::remove(g_editor.RecentProjects.begin(),
+            g_editor.RecentProjects.end(), recent), g_editor.RecentProjects.end());
+        g_editor.RecentProjects.insert(g_editor.RecentProjects.begin(), recent);
+        if (g_editor.RecentProjects.size() > 10) g_editor.RecentProjects.resize(10);
+        SaveRecentProjects();
+        g_editor.HubMessage.clear();
         Jevaing::Internal::Logger::Info("Opened project: " + config.Name);
         return true;
     }
@@ -1094,9 +1239,17 @@ namespace
             ImGui::End();
             return;
         }
-        ImGui::TextUnformatted("New Project");
+        ImGui::TextUnformatted("JEVAING HUB");
+        ImGui::TextDisabled("Create a project or open an existing one.");
+        ImGui::SeparatorText("New Project");
         ImGui::InputText("Project Name", &g_editor.NewProjectName);
-        ImGui::InputText("Location", &g_editor.NewProjectLocation);
+        ImGui::SetNextItemWidth(-90.0f);
+        ImGui::InputText("##NewProjectLocation", &g_editor.NewProjectLocation);
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##new"))
+            if (auto folder = BrowseProjectPath(true, g_editor.NewProjectLocation))
+                g_editor.NewProjectLocation = folder->string();
+        ImGui::TextDisabled("Save in: %s", g_editor.NewProjectLocation.c_str());
         int mode = g_projectMode == EditorProjectMode::ThreeD ? 1 : 0;
         if (ImGui::Combo("Template", &mode, "2D\0 3D\0"))
         {
@@ -1123,22 +1276,54 @@ namespace
             }
             else
             {
+                g_editor.HubMessage = error;
                 Jevaing::Internal::Logger::Error(error);
             }
         }
 
-        ImGui::Separator();
-        ImGui::TextUnformatted("Open Project");
-        ImGui::InputText("jevaing.project", &g_editor.OpenProjectPath);
+        ImGui::SeparatorText("Open Project");
+        ImGui::SetNextItemWidth(-90.0f);
+        ImGui::InputTextWithHint("##OpenProjectPath", "Project folder or jevaing.project",
+            &g_editor.OpenProjectPath);
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##open"))
+            if (auto file = BrowseProjectPath(false, g_editor.OpenProjectPath))
+                g_editor.OpenProjectPath = file->string();
+        if (ImGui::Button("Choose Folder..."))
+            if (auto folder = BrowseProjectPath(true, g_editor.OpenProjectPath))
+                g_editor.OpenProjectPath = folder->string();
 
+        ImGui::SameLine();
         if (ImGui::Button("Open Project"))
         {
-            RequestPendingAction(PendingEditorAction::LoadProject, g_editor.OpenProjectPath);
+            std::filesystem::path path(g_editor.OpenProjectPath);
+            if (std::filesystem::is_directory(path)) path /= "jevaing.project";
+            if (!std::filesystem::is_regular_file(path))
+                g_editor.HubMessage = "Choose a folder containing jevaing.project.";
+            else
+            {
+                g_editor.HubMessage.clear();
+                RequestPendingAction(PendingEditorAction::LoadProject, path.string());
+            }
         }
 
-        ImGui::Separator();
-        ImGui::TextUnformatted("Recent Projects");
-        ImGui::TextDisabled("Recent projects persistence is available in the editor settings roadmap.");
+        if (!g_editor.HubMessage.empty())
+            ImGui::TextWrapped("%s", g_editor.HubMessage.c_str());
+        ImGui::SeparatorText("Recent Projects");
+        if (g_editor.RecentProjects.empty())
+            ImGui::TextDisabled("Projects you open will appear here.");
+        for (const std::string& recent : g_editor.RecentProjects)
+        {
+            const std::filesystem::path path(recent);
+            const bool exists = std::filesystem::is_regular_file(path);
+            ImGui::PushID(recent.c_str());
+            ImGui::BeginDisabled(!exists);
+            if (ImGui::Selectable(path.parent_path().filename().string().c_str()))
+                RequestPendingAction(PendingEditorAction::LoadProject, recent);
+            ImGui::EndDisabled();
+            ImGui::TextDisabled("%s%s", recent.c_str(), exists ? "" : " (missing)");
+            ImGui::PopID();
+        }
         ImGui::End();
     }
 
@@ -1152,6 +1337,29 @@ namespace
             if (child && HierarchyMatches(*child, filter)) return true;
         }
         return false;
+    }
+
+    void AttachScriptToEntity(Jevaing::EntityId id, const std::string& source)
+    {
+        if (!g_editor.HasProject || g_editor.Playing) return;
+        const std::filesystem::path root(g_editor.Project.ProjectDirectory);
+        std::error_code ec;
+        const auto file = std::filesystem::weakly_canonical(source, ec);
+        const auto codeRoot = std::filesystem::weakly_canonical(root / "Source", ec);
+        if (ec || !std::filesystem::is_regular_file(file) ||
+            std::filesystem::is_symlink(file) || file.extension() != ".cpp") return;
+        const auto relative = file.lexically_relative(codeRoot);
+        if (relative.empty() || *relative.begin() == ".." || relative == ".") return;
+        Jevaing::SceneEntity* entity = EditableScene().FindEntity(id);
+        if (!entity) return;
+        const std::string script = (std::filesystem::path("Source") / relative).generic_string();
+        if (std::find(entity->Scripts.begin(), entity->Scripts.end(), script) ==
+            entity->Scripts.end())
+        {
+            entity->Scripts.push_back(script);
+            MarkSceneChanged();
+            Jevaing::Internal::Logger::Info("Attached " + script + " to " + entity->Name);
+        }
     }
 
     void RenderEntityNode(Jevaing::SceneEntity& entity, const ImGuiTextFilter& filter)
@@ -1182,6 +1390,13 @@ namespace
         if (ImGui::IsItemClicked())
         {
             g_editor.SelectedEntity = entity.Id;
+        }
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("JEVAING_CPP_SCRIPT"))
+                AttachScriptToEntity(entity.Id,
+                    std::string(static_cast<const char*>(payload->Data)));
+            ImGui::EndDragDropTarget();
         }
 
         if (ImGui::BeginPopupContextItem())
@@ -1377,6 +1592,22 @@ namespace
             MarkSceneChanged();
         }
         ImGui::Separator();
+        ImGui::SeparatorText("Scripts");
+        ImGui::TextDisabled("Drag a .cpp from Project onto this object in Hierarchy.");
+        for (size_t index = 0; index < entity->Scripts.size();)
+        {
+            ImGui::PushID(static_cast<int>(index));
+            ImGui::TextUnformatted(entity->Scripts[index].c_str());
+            ImGui::SameLine();
+            const bool remove = ImGui::SmallButton("Remove");
+            ImGui::PopID();
+            if (remove)
+            {
+                entity->Scripts.erase(entity->Scripts.begin() + index);
+                MarkSceneChanged();
+            }
+            else ++index;
+        }
 
         if (!entity->RectTransform &&
             ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1407,13 +1638,53 @@ namespace
         if (entity->Camera)
         {
             ImGui::SeparatorText("CameraComponent");
-            if (ImGui::Checkbox("Primary camera", &entity->Camera->Primary)) MarkSceneChanged();
+            bool primary = entity->Camera->Primary;
+            if (ImGui::Checkbox("Primary camera", &primary))
+            {
+                if (primary)
+                    for (auto& other : EditableScene().GetEntities())
+                        if (other.Camera) other.Camera->Primary = false;
+                entity->Camera->Primary = primary;
+                MarkSceneChanged();
+            }
             float fovDegrees = entity->Camera->Camera.VerticalFovRadians * 180.0f / Jevaing::Pi;
             if (ImGui::DragFloat("Vertical FOV", &fovDegrees, 0.25f, 20.0f, 120.0f))
             {
                 entity->Camera->Camera.VerticalFovRadians = fovDegrees * Jevaing::Pi / 180.0f;
                 MarkSceneChanged();
             }
+            if (ImGui::DragFloat("Near clip", &entity->Camera->Camera.NearPlane,
+                0.01f, 0.01f, entity->Camera->Camera.FarPlane - 0.01f)) MarkSceneChanged();
+            if (ImGui::DragFloat("Far clip", &entity->Camera->Camera.FarPlane,
+                0.5f, entity->Camera->Camera.NearPlane + 0.01f, 10000.0f)) MarkSceneChanged();
+            if (ImGui::Button("Align View to Camera"))
+            {
+                const Jevaing::Transform transform =
+                    EditableScene().GetWorldTransform(entity->Id);
+                g_editor.SceneViewYaw = transform.Rotation.Y;
+                g_editor.SceneViewPitch = -transform.Rotation.X;
+                const float yaw = g_editor.SceneViewYaw;
+                const float pitch = g_editor.SceneViewPitch;
+                g_editor.SceneViewPosition = transform.Position + Jevaing::Vec3{
+                    std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+                    std::cos(yaw) * std::cos(pitch) } * 8.0f;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Align Camera to View") &&
+                entity->Parent == Jevaing::InvalidEntityId)
+            {
+                const float yaw = g_editor.SceneViewYaw;
+                const float pitch = g_editor.SceneViewPitch;
+                entity->Transform.LocalTransform.Position =
+                    g_editor.SceneViewPosition - Jevaing::Vec3{
+                        std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+                        std::cos(yaw) * std::cos(pitch) } * 8.0f;
+                entity->Transform.LocalTransform.Rotation = { -pitch, yaw, 0.0f };
+                MarkSceneChanged();
+            }
+            if (entity->Parent != Jevaing::InvalidEntityId)
+                ImGui::TextDisabled("Align Camera to View requires an unparented camera.");
+            ImGui::TextDisabled("Game view shows this camera when Primary is enabled.");
             RemoveComponentButton("Remove Camera", entity->Camera);
         }
 
@@ -3219,6 +3490,12 @@ namespace
     {
         const std::string id = path.string();
         ImGui::PushID(id.c_str());
+        if (ID3D11ShaderResourceView* folderIcon =
+            GetEditorSvgIcon(EditorIconPath("folder.svg")))
+        {
+            ImGui::Image(reinterpret_cast<ImTextureID>(folderIcon), ImVec2(16.0f, 16.0f));
+            ImGui::SameLine();
+        }
         const bool selected = g_editor.ProjectSelectedDirectory == path.string();
         ImGuiTreeNodeFlags flags =
             ImGuiTreeNodeFlags_OpenOnArrow |
@@ -3267,33 +3544,74 @@ namespace
     void CreateProjectAssetFromMenu(const std::filesystem::path& directory)
     {
         const std::filesystem::path codeDirectory = CodeCreationDirectory(directory);
+        const char* names[] = { "NewScript.cpp", "NewModule.c", "NewHeader.h", "NewFolder" };
+        const char* labels[] = { "C++ Script", "C Source", "Header", "Folder" };
+        for (int kind = 0; kind < 4; ++kind)
+            if (ImGui::MenuItem(labels[kind]))
+            {
+                g_editor.NewAssetKind = kind;
+                g_editor.NewAssetName = names[kind];
+                g_editor.NewAssetDirectory = (kind == 3 ? directory : codeDirectory).string();
+                g_editor.NewAssetError.clear();
+                g_editor.OpenNewAssetDialog = true;
+            }
+    }
 
-        if (ImGui::MenuItem("C++ Script"))
+    void RenderNewAssetDialog()
+    {
+        if (!ImGui::BeginPopupModal("Name new asset", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize)) return;
+        ImGui::TextUnformatted("Name");
+        ImGui::SetNextItemWidth(320.0f);
+        const bool enter = ImGui::InputText("##NewAssetName", &g_editor.NewAssetName,
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        if (!g_editor.NewAssetError.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.38f, 1.0f), "%s",
+                g_editor.NewAssetError.c_str());
+        if (ImGui::Button("Create") || enter)
         {
-            WriteProjectTextFile(
-                codeDirectory / "NewScript.cpp",
-                "#include <Jevaing/Jevaing.h>\n\nvoid NewScriptTick(double deltaTime)\n{\n    (void)deltaTime;\n}\n"
-            );
+            const std::filesystem::path name(g_editor.NewAssetName);
+            const std::string filename = name.filename().string();
+            const char* extensions[] = { ".cpp", ".c", ".h", "" };
+            if (name.empty() || name.has_parent_path() || filename == "." ||
+                filename == ".." || filename.find_first_of("<>:\"/\\|?*") != std::string::npos ||
+                (g_editor.NewAssetKind != 3 && name.extension() != extensions[g_editor.NewAssetKind]))
+                g_editor.NewAssetError = "Use a valid name with the expected extension.";
+            else
+            {
+                const std::filesystem::path path =
+                    std::filesystem::path(g_editor.NewAssetDirectory) / name;
+                if (std::filesystem::exists(path))
+                    g_editor.NewAssetError = "An asset with that name already exists.";
+                else
+                {
+                    if (g_editor.NewAssetKind == 3)
+                        std::filesystem::create_directory(path);
+                    else if (g_editor.NewAssetKind == 0)
+                    {
+                        const std::string scriptPath = path.lexically_relative(
+                            g_editor.Project.ProjectDirectory).generic_string();
+                        WriteProjectTextFile(path,
+                            "#include <Jevaing/Jevaing.h>\n\nnamespace {\n"
+                            "void Update(Jevaing::Scene& scene, Jevaing::EntityId entityId, double deltaTime)\n"
+                            "{\n    auto* entity = scene.FindEntity(entityId);\n"
+                            "    if (!entity) return;\n    (void)deltaTime;\n"
+                            "    // Example: entity->Transform.LocalTransform.Position.X += static_cast<float>(deltaTime);\n"
+                            "}\n\nstruct Registration { Registration() { Jevaing::RegisterScript(\"" +
+                            scriptPath + "\", Update); } };\nRegistration registration;\n}\n");
+                    }
+                    else if (g_editor.NewAssetKind == 1)
+                        WriteProjectTextFile(path, "void game_tick(float delta_time)\n{\n    (void)delta_time;\n}\n");
+                    else
+                        WriteProjectTextFile(path, "#pragma once\n");
+                    g_editor.ProjectSelectedAsset = path.string();
+                    ImGui::CloseCurrentPopup();
+                }
+            }
         }
-        if (ImGui::MenuItem("C Source"))
-        {
-            WriteProjectTextFile(
-                codeDirectory / "NewModule.c",
-                "#include \"NewModule.h\"\n\nvoid new_module_tick(float delta_time)\n{\n    (void)delta_time;\n}\n"
-            );
-            WriteProjectTextFile(
-                codeDirectory / "NewModule.h",
-                "#pragma once\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\nvoid new_module_tick(float delta_time);\n\n#ifdef __cplusplus\n}\n#endif\n"
-            );
-        }
-        if (ImGui::MenuItem("Header"))
-        {
-            WriteProjectTextFile(codeDirectory / "NewHeader.h", "#pragma once\n");
-        }
-        if (ImGui::MenuItem("Folder"))
-        {
-            std::filesystem::create_directories(directory / "NewFolder");
-        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     void RenderProject()
@@ -3325,6 +3643,12 @@ namespace
             CreateProjectAssetFromMenu(selectedDir);
             ImGui::EndPopup();
         }
+        if (g_editor.OpenNewAssetDialog)
+        {
+            ImGui::OpenPopup("Name new asset");
+            g_editor.OpenNewAssetDialog = false;
+        }
+        RenderNewAssetDialog();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(std::min(300.0f, ImGui::GetContentRegionAvail().x * 0.5f));
         ImGui::InputTextWithHint("##ProjectSearch", "Search assets", &g_editor.ProjectSearch);
@@ -3438,6 +3762,14 @@ namespace
                         ImGui::PushID(path.c_str());
                         const ImVec2 top = ImGui::GetCursorScreenPos();
                         ImGui::InvisibleButton("AssetTile", ImVec2(tile, tile + 18.0f));
+                        if (entry.path().extension() == ".cpp" &&
+                            ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+                        {
+                            ImGui::SetDragDropPayload("JEVAING_CPP_SCRIPT", path.c_str(),
+                                path.size() + 1);
+                            ImGui::Text("Attach %s", name.c_str());
+                            ImGui::EndDragDropSource();
+                        }
                         const bool selected = g_editor.ProjectSelectedAsset == path;
                         const bool hovered = ImGui::IsItemHovered();
                         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -3463,10 +3795,14 @@ namespace
                             thumbnail = Jevaing::Assets::LoadTexture2D(path);
                             thumbnailView = GetEditorTextureView(thumbnail);
                         }
+                        if (folder)
+                            thumbnailView = GetEditorSvgIcon(EditorIconPath("folder.svg"));
+                        else if (extension == ".svg")
+                            thumbnailView = GetEditorSvgIcon(entry.path());
                         if (thumbnailView)
                         {
                             const float maximum = tile * 0.66f;
-                            const float aspect = thumbnail->Height > 0
+                            const float aspect = thumbnail && thumbnail->Height > 0
                                 ? static_cast<float>(thumbnail->Width) / thumbnail->Height : 1.0f;
                             const float width = aspect >= 1.0f ? maximum : maximum * aspect;
                             const float height = aspect >= 1.0f ? maximum / aspect : maximum;
@@ -3478,7 +3814,7 @@ namespace
                         else
                             draw->AddRectFilled(ImVec2(iconLeft, iconTop),
                                 ImVec2(iconLeft + tile * .44f, iconTop + tile * .42f), icon, 3.0f);
-                        if (folder)
+                        if (folder && !thumbnailView)
                             draw->AddRectFilled(ImVec2(iconLeft, iconTop - 5.0f),
                                 ImVec2(iconLeft + tile * .23f, iconTop + 3.0f), icon, 2.0f);
                         std::string shortName = name;
@@ -3735,6 +4071,30 @@ namespace
                         MarkSceneChanged();
                     }
                 }
+                if (ImGui::MenuItem("Camera", nullptr, false, g_editor.HasProject))
+                {
+                    Jevaing::Scene& scene = EditableScene();
+                    const Jevaing::EntityId id = scene.CreateEntity("Camera");
+                    Jevaing::SceneEntity* camera = scene.FindEntity(id);
+                    if (camera)
+                    {
+                        bool hasPrimary = false;
+                        for (const auto& candidate : scene.GetEntities())
+                            if (candidate.Id != id && candidate.Camera &&
+                                candidate.Camera->Primary) hasPrimary = true;
+                        camera->Camera = Jevaing::CameraComponent{};
+                        camera->Camera->Primary = !hasPrimary;
+                        const float yaw = g_editor.SceneViewYaw;
+                        const float pitch = g_editor.SceneViewPitch;
+                        camera->Transform.LocalTransform.Position =
+                            g_editor.SceneViewPosition - Jevaing::Vec3{
+                                std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+                                std::cos(yaw) * std::cos(pitch) } * 8.0f;
+                        camera->Transform.LocalTransform.Rotation = { -pitch, yaw, 0.0f };
+                        g_editor.SelectedEntity = id;
+                        MarkSceneChanged();
+                    }
+                }
                 if (ImGui::BeginMenu("3D Object", g_editor.HasProject))
                 {
                     if (ImGui::MenuItem("Cube")) CreatePrimitive(EditorPrimitive::Cube);
@@ -3935,6 +4295,9 @@ namespace
 
     void RenderEditor(double deltaTime)
     {
+        if (g_editor.HasProject && ImGui::GetIO().KeyCtrl &&
+            !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_S))
+            SaveScene();
         RenderMainMenu();
 
         static bool layoutInitialized = false;
@@ -3952,7 +4315,7 @@ namespace
                 ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.19f, &left, &center);
                 ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.25f, &right, &center);
                 ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.26f, &bottom, &center);
-                ImGui::DockBuilderDockWindow("Project Browser", left);
+                ImGui::DockBuilderDockWindow("Project Browser", center);
                 ImGui::DockBuilderDockWindow("Hierarchy", left);
                 ImGui::DockBuilderDockWindow("Game", center);
                 ImGui::DockBuilderDockWindow("Scene", center);
@@ -4020,7 +4383,19 @@ namespace
 
     int RunEditor(const std::string& initialProject = {})
     {
-        g_editor.NewProjectLocation = std::filesystem::current_path().string();
+        wchar_t documents[MAX_PATH] = {};
+        const DWORD profileLength = GetEnvironmentVariableW(
+            L"USERPROFILE", documents, MAX_PATH);
+        const std::filesystem::path preferred = profileLength > 0 &&
+            profileLength < MAX_PATH
+            ? std::filesystem::path(documents) / "Documents"
+            : std::filesystem::path{};
+        g_editor.NewProjectLocation =
+            (std::filesystem::is_directory(preferred) ? preferred :
+                (profileLength > 0 && profileLength < MAX_PATH
+                    ? std::filesystem::path(documents)
+                    : std::filesystem::current_path())).string();
+        LoadRecentProjects();
         Jevaing::Internal::Logger::SetSink(AddConsoleLog);
         Jevaing::Internal::Logger::Info("JevaingEditor initialized.");
 

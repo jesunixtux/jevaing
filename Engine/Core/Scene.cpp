@@ -1,4 +1,5 @@
 #include <Jevaing/Scene.h>
+#include <Jevaing/Script.h>
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "Logger.h"
@@ -16,6 +18,26 @@
 
 namespace Jevaing
 {
+    namespace
+    {
+        std::unordered_map<std::string, ScriptUpdate>& ScriptRegistry()
+        {
+            static std::unordered_map<std::string, ScriptUpdate> registry;
+            return registry;
+        }
+    }
+
+    void RegisterScript(const std::string& path, ScriptUpdate update)
+    {
+        if (!path.empty() && update) ScriptRegistry()[path] = update;
+    }
+
+    ScriptUpdate FindScript(const std::string& path)
+    {
+        const auto found = ScriptRegistry().find(path);
+        return found == ScriptRegistry().end() ? nullptr : found->second;
+    }
+
     namespace
     {
         std::string Trim(const std::string& value)
@@ -638,6 +660,15 @@ namespace Jevaing
             OnStart();
         }
 
+        std::vector<std::pair<EntityId, std::string>> calls;
+        for (const SceneEntity& entity : m_entities)
+            for (const std::string& script : entity.Scripts)
+                calls.emplace_back(entity.Id, script);
+        for (const auto& [id, path] : calls)
+            if (FindEntity(id))
+                if (const ScriptUpdate update = FindScript(path))
+                    update(*this, id, deltaTime);
+
         bool hasPhysicsComponents =
             m_physics2D.GetBodyCount() > 0 ||
             m_physics3D.GetBodyCount() > 0;
@@ -778,13 +809,14 @@ namespace Jevaing
 
         for (const SceneEntity& entity : m_entities)
         {
-            if (entity.Camera && (!primaryCamera || entity.Camera->Primary))
+            if (entity.Camera && !primaryCamera)
             {
                 primaryCamera = &entity;
-                if (entity.Camera->Primary)
-                {
-                    break;
-                }
+            }
+            if (entity.Camera && entity.Camera->Primary)
+            {
+                primaryCamera = &entity;
+                break;
             }
         }
 
@@ -793,6 +825,13 @@ namespace Jevaing
             PerspectiveCamera camera = primaryCamera->Camera->Camera;
             const Transform cameraTransform = GetWorldTransform(primaryCamera->Id);
             camera.Position = cameraTransform.Position;
+            const Mat4 rotation = Mat4::RotationX(cameraTransform.Rotation.X) *
+                Mat4::RotationY(cameraTransform.Rotation.Y) *
+                Mat4::RotationZ(cameraTransform.Rotation.Z);
+            const Vec3 forward{ rotation.M[2][0], rotation.M[2][1], rotation.M[2][2] };
+            const Vec3 up{ rotation.M[1][0], rotation.M[1][1], rotation.M[1][2] };
+            camera.Target = camera.Position + forward;
+            camera.Up = up;
             graphics.SetCamera(camera);
             if (m_skybox) graphics.DrawSkybox(*m_skybox);
         }
@@ -907,6 +946,8 @@ namespace Jevaing
                 << "position=" << Vec3ToString(transform.Position) << "\n"
                 << "rotation=" << Vec3ToString(transform.Rotation) << "\n"
                 << "scale=" << Vec3ToString(transform.Scale) << "\n";
+            for (const std::string& script : entity.Scripts)
+                file << "script=" << script << "\n";
 
             if (entity.Camera)
             {
@@ -1252,6 +1293,21 @@ namespace Jevaing
                     error = ParseError(key, lineNumber, path);
                     return false;
                 }
+            }
+            else if (key == "script")
+            {
+                const std::filesystem::path script(value);
+                if (value.empty() || script.is_absolute() ||
+                    script.lexically_normal().generic_string() != value ||
+                    std::find(script.begin(), script.end(), "..") != script.end() ||
+                    script.extension() != ".cpp" ||
+                    std::find(current->Scripts.begin(), current->Scripts.end(), value) !=
+                        current->Scripts.end())
+                {
+                    error = ParseError(key, lineNumber, path);
+                    return false;
+                }
+                current->Scripts.push_back(value);
             }
             else if (key == "camera.primary")
             {

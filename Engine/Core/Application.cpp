@@ -829,8 +829,9 @@ namespace Jevaing::Internal
         int RunEditorSceneRoundTripTest()
         {
             std::string error;
+            const bool passed = EditorSceneRoundTripTest(error);
             return ReportTest(
-                EditorSceneRoundTripTest(error),
+                passed,
                 error.empty() ? "Editor Scene roundtrip preserves edits" : error
             ) ? 0 : 2;
         }
@@ -838,8 +839,9 @@ namespace Jevaing::Internal
         int RunPlayModeRestoreTest()
         {
             std::string error;
+            const bool passed = PlayModeRestoreTest(error);
             return ReportTest(
-                PlayModeRestoreTest(error),
+                passed,
                 error.empty() ? "Play/Stop restores edit scene snapshot" : error
             ) ? 0 : 2;
         }

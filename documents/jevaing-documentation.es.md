@@ -3,6 +3,8 @@
 Version: `0.0.14`
 Estado: prototipo temprano, no listo para produccion
 
+Tutorial actualizado: [crear y arrastrar scripts C++](TUTORIAL-SCRIPTS.es.md). El enlace del script se guarda en la escena y se ejecuta al compilar el juego. La simulacion interna del editor no recompila C++.
+
 ## 1. Vision General
 
 Jevaing es un motor experimental de videojuegos escrito en C++17 y construido con CMake. Su objetivo actual es entregar una base pequena pero usable para juegos independientes, samples externos, herramientas de editor, render 2D/3D, fisica y preparacion temprana de targets de plataforma.

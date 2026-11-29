@@ -3,6 +3,8 @@
 Version: `0.0.14`
 Status: early prototype, not production ready
 
+Script workflow: create a named C++ file in Project, drag it onto a Hierarchy entity, save the scene and rebuild the game. The editor scene simulation does not compile project C++. See the [script tutorial](TUTORIAL-SCRIPTS.es.md).
+
 2026-11-25 update: project names and paths are validated; project/scene saves retain a backup; Windows export requires explicit trust for project CMake scripts, stages selected scenes and can run a two-frame export smoke test. Editor Play still previews a scene copy rather than running game code. C ABI v1 remains experimental. See `TESTING.md` for executed checks.
 
 The experimental C ABI now covers basic scenes, entities, box physics and textures. An optional Windows native module loader supports versioned C interfaces, dependency manifests and host services. Neither feature is a complete SDK or mod system.

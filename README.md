@@ -6,6 +6,8 @@ The C11 ABI is experimental; it includes scenes, entities, basic box physics, te
 
 See [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [build guide](documents/BUILD.md), [C API](documents/C-API.md), [editor](documents/EDITOR.md) and [test status](documents/TESTING.md) for the current implementation and limits.
 
+Para crear código y arrastrarlo a un objeto de Hierarchy, sigue el [tutorial de scripts](documents/TUTORIAL-SCRIPTS.es.md). Los scripts C++ se ejecutan en el juego compilado; al cambiar su código hay que volver a compilar.
+
 Try the playable 2D sample in [SkyDodge2D](Samples/SkyDodge2D/README.md). Its Windows Release ZIP is generated locally at `Samples/SkyDodge2D/Builds/SkyDodge2D-Windows-x64-Release.zip`; the portable build needs no Jevaing or Visual C++ Redistributable installation on the target PC. The first procedural 3D skybox is described in [SKYBOX.md](documents/SKYBOX.md).
 
 > **Current version:** `0.0.14`
@@ -55,6 +57,7 @@ The editor currently provides:
 - Inspector: edit name/transform and add/remove core components.
 - Scene View: editor-rendered grid/bounds preview with independent view pan/zoom.
 - Project/Assets: scans assets/scenes.
+- Project/Hierarchy: create a C++ script, drag it onto any entity, and manage attached scripts in Inspector. Scene files preserve the attachments.
 - Console: receives `Logger` events through an internal sink while stdout/stderr still work.
 - Play/Pause/Step/Stop: runs a runtime scene snapshot and restores edit state on Stop.
 - 2D/3D project mode selector for editor previews and prototyping workflow.

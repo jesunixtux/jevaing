@@ -297,6 +297,17 @@ int main(int argc, char** argv)
 
         bool SaveAndRestoreSceneTest(bool playMode, std::string& error)
         {
+            struct CameraProbe final : Graphics3D
+            {
+                PerspectiveCamera Camera;
+                bool Seen = false;
+                void SetCamera(const PerspectiveCamera& camera) override
+                { Camera = camera; Seen = true; }
+                void DrawSkybox(const Skybox&) override {}
+                void DrawCube(const Transform&, const Color&) override {}
+                void DrawMesh(const Mesh&, const Transform&, const Material&) override {}
+                void SetDirectionalLight(const DirectionalLight&) override {}
+            };
             error.clear();
             const fs::path file = fs::temp_directory_path() /
                 (std::string(playMode ? "jevaing-play-restore-" : "jevaing-roundtrip-") +
@@ -305,6 +316,13 @@ int main(int argc, char** argv)
             Scene editable("test");
             const EntityId object = editable.CreateEntity("Box");
             editable.FindEntity(object)->Transform.LocalTransform.Position = {1.0f, 2.0f, 3.0f};
+            editable.FindEntity(object)->Scripts.push_back("Source/MoveBox.cpp");
+            const EntityId cameraId = editable.CreateEntity("Camera");
+            SceneEntity* testCamera = editable.FindEntity(cameraId);
+            testCamera->Camera = CameraComponent{};
+            testCamera->Camera->Primary = true;
+            testCamera->Transform.LocalTransform.Position = { 2.0f, 3.0f, 4.0f };
+            testCamera->Transform.LocalTransform.Rotation.Y = Pi * 0.5f;
             const EntityId child = editable.CreateEntity("Child");
             if (!editable.SetParent(child, object, &error))
                 return false;
@@ -333,12 +351,26 @@ int main(int argc, char** argv)
             fs::remove(file, ignored);
             if (!read)
                 return false;
+            CameraProbe probe;
+            loaded.Render(probe);
+            if (!probe.Seen || std::fabs(probe.Camera.Position.X - 2.0f) > 0.001f ||
+                std::fabs(probe.Camera.Target.X - 3.0f) > 0.001f ||
+                std::fabs(probe.Camera.Target.Z - 4.0f) > 0.001f)
+            {
+                error = "Camera direction did not follow its saved transform.";
+                return false;
+            }
 
             auto* restored = loaded.FindEntityByName("Box");
             auto* restoredChild = loaded.FindEntityByName("Child");
             if (!restored || !restoredChild || restoredChild->Parent != restored->Id)
             {
                 error = "Hierarchy was lost when restoring a scene.";
+                return false;
+            }
+            if (restored->Scripts != std::vector<std::string>{ "Source/MoveBox.cpp" })
+            {
+                error = "Attached scripts were lost when restoring a scene.";
                 return false;
             }
             if ((!playMode && !loaded.GetSkybox()) || (playMode && loaded.GetSkybox()))
@@ -349,6 +381,17 @@ int main(int argc, char** argv)
             if (std::fabs(restored->Transform.LocalTransform.Position.X - 1.0f) > 0.001f)
             {
                 error = "Scene transform roundtrip failed.";
+                return false;
+            }
+            RegisterScript("Source/MoveBox.cpp", [](Scene& scene, EntityId id, double dt)
+            {
+                if (auto* entity = scene.FindEntity(id))
+                    entity->Transform.LocalTransform.Position.X += static_cast<float>(dt);
+            });
+            loaded.Update(0.5);
+            if (std::fabs(restored->Transform.LocalTransform.Position.X - 1.5f) > 0.001f)
+            {
+                error = "Attached script did not update its entity.";
                 return false;
             }
             const SceneEntity* restoredCanvas = loaded.FindEntityByName("Canvas");

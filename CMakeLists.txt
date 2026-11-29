@@ -108,6 +108,17 @@ if(JEVAING_ENABLE_PHYSICS_3D)
 endif()
 
 if(JEVAING_BUILD_EDITOR AND WIN32)
+    set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LUNASVG_DISABLE_EXTERNAL_RESOURCES ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        lunasvg
+        GIT_REPOSITORY https://github.com/sammycage/lunasvg.git
+        GIT_TAG v3.5.0
+        GIT_SHALLOW TRUE
+        GIT_SUBMODULES plutovg
+        GIT_SUBMODULES_RECURSE TRUE
+    )
+    FetchContent_MakeAvailable(lunasvg)
     FetchContent_Declare(
         imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -223,8 +234,11 @@ if(JEVAING_BUILD_EDITOR AND WIN32)
         PRIVATE
             JevaingEngine
             imgui
+            lunasvg::lunasvg
             d3d11
             dxgi
+            ole32
+            shell32
     )
 
     target_include_directories(JevaingEditor PRIVATE
@@ -245,6 +259,11 @@ if(JEVAING_BUILD_EDITOR AND WIN32)
         RUNTIME_OUTPUT_DIRECTORY_RELEASE
             "${CMAKE_CURRENT_SOURCE_DIR}/bin/Release"
     )
+    add_custom_command(TARGET JevaingEditor POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/icons"
+            "$<TARGET_FILE_DIR:JevaingEditor>/icons"
+        VERBATIM)
 endif()
 
 if(JEVAING_BUILD_EDITOR AND NOT WIN32)

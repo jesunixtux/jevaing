@@ -19,6 +19,7 @@ namespace Jevaing
         std::vector<EntityId> Children;
         TransformComponent Transform;
         std::optional<CameraComponent> Camera;
+        std::vector<std::string> Scripts;
         std::optional<MeshRendererComponent> MeshRenderer;
         std::optional<SpriteRenderer2DComponent> SpriteRenderer2D;
         std::optional<CanvasComponent> Canvas;

@@ -11,6 +11,7 @@
 #include "Types.h"
 #include "Project.h"
 #include "Scene.h"
+#include "Script.h"
 
 namespace Jevaing
 {

@@ -1,5 +1,7 @@
 # Test status / Estado de pruebas — 2026-11-26
 
+The scene roundtrip check now also validates attached script save/load and registered callback execution. The Project-to-Hierarchy drag and a compiled game build remain manual end-to-end checks.
+
 Windows SDK 10.0.28000.0 was restored after an `MSB8036` failure. The final source then built locally with MSVC in **Debug and Release**: `JevaingSandbox`, `JevaingEditor`, `JevaingCSample`, `SkyDodge2D`, `JevaingModuleSmokeTest` and `JevaingModContentTest`. Optional native modules, mods and the 2D sample were enabled in `build-codex`.
 
 Both configurations passed these 26 sandbox checks: `--self-test`, `--renderer-info`, `--asset-cache-test`, `--asset-error-test`, `--scene-serialization-test`, `--hierarchy-test`, `--physics-info`, `--physics-fixed-step-test`, `--physics-3d-test`, `--physics-3d-stack-test`, `--physics-3d-sphere-test`, `--physics-3d-trigger-test`, `--physics-3d-raycast-test`, `--physics-2d-test`, `--physics-2d-circle-test`, `--physics-2d-trigger-test`, `--physics-2d-raycast-test`, `--physics-scene-serialization-test`, `--physics-destroy-test`, `--physics-hierarchy-test`, `--build-target-info`, `--gamepad-test`, `--project-template-test`, `--editor-scene-roundtrip-test`, `--playmode-restore-test` and `--xbox-build-environment-test`. These tests include corrupt/missing file backup recovery, truncated scene rejection and skybox color serialization. The Xbox environment check reports unavailability; it does not establish Xbox support.

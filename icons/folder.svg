@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="120"
+   height="120"
+   viewBox="0 0 120 120"
+   version="1.1"
+   id="svg1"
+   inkscape:version="1.4.4 (dcaf3e7, 2026-05-05)"
+   sodipodi:docname="folder.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#505050"
+     bordercolor="#ffffff"
+     borderopacity="1"
+     inkscape:showpageshadow="0"
+     inkscape:pageopacity="0"
+     inkscape:pagecheckerboard="1"
+     inkscape:deskcolor="#505050"
+     inkscape:document-units="px"
+     inkscape:zoom="6.725"
+     inkscape:cx="60"
+     inkscape:cy="48.104089"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="-8"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1" />
+  <defs
+     id="defs1" />
+  <g
+     inkscape:label="Capa 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <rect
+       style="fill:#000000;stroke-width:1.20447"
+       id="rect1"
+       width="100.66914"
+       height="72.267654"
+       x="-110.33457"
+       y="22.602232"
+       ry="11.003717"
+       transform="scale(-1,1)" />
+    <path
+       style="fill:#000000;stroke-width:0.977305"
+       d="m 18.736059,22.899628 0.903802,-11.449814 27.294814,0.116835 20.425919,11.216144 z"
+       id="path2" />
+    <rect
+       style="fill:#b3b3b3;stroke-width:1.14784"
+       id="rect1-1"
+       width="97.695168"
+       height="67.630165"
+       x="-111.57621"
+       y="26.421885"
+       ry="10.297597"
+       transform="scale(-1,1)" />
+    <path
+       style="fill:#b3b3b3;stroke-width:0.931358"
+       d="M 22.683707,26.700196 23.560808,15.98513 50.049276,16.094468 69.871771,26.590859 Z"
+       id="path2-7" />
+  </g>
+</svg>

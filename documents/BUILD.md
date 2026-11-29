@@ -10,6 +10,8 @@ cmake --build build --config Release --target JevaingSandbox JevaingEditor Jevai
 
 The editor's Build Settings requires explicit trust for the project's CMake scripts. Building a project executes its C/C++ and CMake code with the developer's privileges. Export staging must stay inside the project, outside source, scene, asset and build directories. The export includes the executable, Assets, selected scenes and updated `jevaing.project`. The generated CMake project needs `JEVAING_ENGINE_ROOT` at build time, but the exported game should not need engine source at runtime. This has not been verified on a clean Windows machine.
 
+The generated project compiles every `Source/*.cpp` file. An attached script runs only when its compiled source registers the exact project-relative path with `Jevaing::RegisterScript`. Rebuild after changing code or adding a source file. The editor's internal scene simulation does not compile C++; see [tutorial](TUTORIAL-SCRIPTS.es.md).
+
 Options currently include `JEVAING_BUILD_EDITOR`, `JEVAING_BUILD_SANDBOX`, `JEVAING_BUILD_C_SAMPLE`, `JEVAING_BUILD_SKYDODGE_SAMPLE` (off by default), `JEVAING_ENABLE_PHYSICS_2D`, `JEVAING_ENABLE_PHYSICS_3D`, `JEVAING_ENABLE_NATIVE_MODULES` (off by default; Windows only), `JEVAING_ENABLE_MODS` (off by default) and the experimental Xbox smoke target. Runtime and SDK are not yet separately packaged products.
 
 To build the optional trusted DLL loader and its sample, configure with `-DJEVAING_ENABLE_NATIVE_MODULES=ON` and build `JevaingModuleSmokeTest`. The loader is not linked into ordinary game executables unless they explicitly link `JevaingModules`.
