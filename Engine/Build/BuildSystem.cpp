@@ -180,9 +180,10 @@ set(JEVAING_BUILD_XBOX_SMOKE_TEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("@DOLLAR@{JEVAING_ENGINE_ROOT}" JevaingBuild)
 
 file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS
-    "Source/*.cpp"
-    "Source/*.c"
+    "@DOLLAR@{CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
+    "@DOLLAR@{CMAKE_CURRENT_SOURCE_DIR}/*.c"
 )
+list(FILTER GAME_SOURCES EXCLUDE REGEX "[/\\\\](\\.jevaing-build|\\.git|Builds)[/\\\\]")
 add_executable(@NAME@ @DOLLAR@{GAME_SOURCES})
 target_include_directories(@NAME@ PRIVATE Source)
 target_link_libraries(@NAME@ PRIVATE JevaingEngine)

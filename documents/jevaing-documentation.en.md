@@ -3,7 +3,7 @@
 Version: `0.0.14`
 Status: early prototype, not production ready
 
-Script workflow: create a named C++ file in Project, drag it onto a Hierarchy entity, save the scene and rebuild the game. The editor scene simulation does not compile project C++. See the [script tutorial](TUTORIAL-SCRIPTS.es.md).
+Script workflow: create a named C++ file in Project, attach it to a Hierarchy entity, then press Play to compile and run the game with the open scene. `Simulate Scene` runs physics in the editor without compiling C++. See the [script tutorial](TUTORIAL-SCRIPTS.es.md).
 
 2026-11-25 update: project names and paths are validated; project/scene saves retain a backup; Windows export requires explicit trust for project CMake scripts, stages selected scenes and can run a two-frame export smoke test. Editor Play still previews a scene copy rather than running game code. C ABI v1 remains experimental. See `TESTING.md` for executed checks.
 
@@ -119,11 +119,9 @@ Top menu:
 
 Play controls:
 
-- `Play`: creates a runtime snapshot of the edit scene.
-- `Pause`: stops simulation updates while staying in Play Mode.
-- `Resume`: resumes simulation after pause.
-- `Step`: advances one simulation frame while paused.
-- `Stop`: discards the runtime scene and restores the edit scene snapshot.
+- `Play`: compiles current C++ in the background and runs the game with a copy of the open scene, including unsaved edits.
+- `Simulate Scene`: runs the scene and physics inside the editor without compiling C++; pause, resume and step are available here.
+- `Stop`: stops the game or simulation and returns to the edit scene.
 
 The editor warns about unsaved scene changes before exiting, closing a project, or loading another project/scene.
 
@@ -156,7 +154,7 @@ MyGame/
 `-- CMakeLists.txt
 ```
 
-The project CMake file expects `JEVAING_ENGINE_ROOT` at configure time and does not store personal absolute paths. It compiles all `Source/*.cpp` and `Source/*.c` files through `GAME_SOURCES`, so a project can mix C++ gameplay entry code with C helper modules.
+The generated project CMake file expects `JEVAING_ENGINE_ROOT` at configure time and does not store personal absolute paths. New projects compile C and C++ files throughout the project, excluding build folders and `.git`.
 
 The editor Project panel supports creating:
 
@@ -165,7 +163,7 @@ The editor Project panel supports creating:
 - Header files.
 - Folders.
 
-C and C++ files are created under `Source` so they participate in the generated build.
+C and C++ files are created in the selected Project folder. Older projects may need their `GAME_SOURCES` glob updated to include folders outside `Source`.
 
 ## 8. Public Game API
 

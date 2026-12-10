@@ -3,7 +3,9 @@
 Version: `0.0.14`
 Estado: prototipo temprano, no listo para produccion
 
-Tutorial actualizado: [crear y arrastrar scripts C++](TUTORIAL-SCRIPTS.es.md). El enlace del script se guarda en la escena y se ejecuta al compilar el juego. La simulacion interna del editor no recompila C++.
+Tutorial actualizado: [crear y arrastrar scripts C++](TUTORIAL-SCRIPTS.es.md). **Play** compila y ejecuta el juego con la escena abierta; **Simulate Scene** ejecuta la física dentro del editor sin compilar C++.
+
+Guía: [añadir y probar físicas 2D y 3D](TUTORIAL-FISICAS.es.md).
 
 ## 1. Vision General
 
@@ -113,11 +115,9 @@ Menu superior:
 
 Controles de Play:
 
-- `Play`: crea un snapshot runtime de la escena de edicion.
-- `Pause`: detiene actualizaciones de simulacion sin salir de Play Mode.
-- `Resume`: reanuda la simulacion despues de pausa.
-- `Step`: avanza un frame de simulacion estando en pausa.
-- `Stop`: descarta la escena runtime y restaura el snapshot de edicion.
+- `Play`: compila el código C++ actual en segundo plano y abre el juego con una copia de la escena abierta, incluso si tiene cambios sin guardar.
+- `Simulate Scene`: ejecuta la escena y las físicas dentro del editor sin compilar C++. Permite pausar, reanudar y avanzar un frame.
+- `Stop`: detiene el juego o la simulación y vuelve a la escena de edición.
 
 El editor muestra una advertencia por cambios sin guardar antes de salir, cerrar un proyecto o cargar otro proyecto/escena.
 
@@ -127,9 +127,9 @@ El editor muestra una advertencia por cambios sin guardar antes de salir, cerrar
 
 La vista `Scene` es una preview de editor. Dibuja un grid y bounds simples de entidades, permite seleccionar entidades con el mouse, soporta reset/zoom/pan de la vista y permite arrastrar entidades seleccionadas en el plano X/Y tanto en Edit Mode como en el snapshot runtime de Play Mode.
 
-La vista `Game` es una preview de camara. Dibuja un marco 16:9 usando la camara de la escena como referencia de offset. Si existe una camara primaria, se prefiere esa; si no, se usa la primera entidad con `CameraComponent`. Esta vista todavia es una preview MVP dibujada por el editor y no el render target D3D11 final embebido del runtime.
+La vista `Game` muestra el juego compilado y embebido durante **Play**. Fuera de Play muestra una preview de cámara del editor.
 
-El editor tiene selector de modo 2D/3D en Project Browser, Scene y Build Settings. En Play Mode, `Scene` y `Game` corren lado a lado: mover, editar o borrar un objeto en `Scene` afecta solo el snapshot runtime, mientras `Game` muestra el resultado de preview. Al detener Play Mode se descartan los cambios runtime y se restaura la escena editable.
+El editor tiene selector de modo 2D/3D en Project Browser, Scene y Build Settings. En **Simulate Scene**, las modificaciones afectan solo a la copia runtime. En **Play**, `Game` muestra el ejecutable compilado; los cambios de la escena abierta se preparan en la copia del juego sin guardar el archivo original.
 
 ## 7. Flujo De Proyecto
 
@@ -150,7 +150,7 @@ MyGame/
 `-- CMakeLists.txt
 ```
 
-El CMake generado espera `JEVAING_ENGINE_ROOT` al configurar y no guarda rutas absolutas personales. Compila todos los archivos `Source/*.cpp` y `Source/*.c` mediante `GAME_SOURCES`, por lo que un proyecto puede mezclar entrada de juego en C++ con modulos auxiliares en C.
+El CMake generado espera `JEVAING_ENGINE_ROOT` al configurar y no guarda rutas absolutas personales. Los proyectos nuevos compilan archivos C y C++ de todas las carpetas del proyecto, excluyendo directorios de build y `.git`.
 
 El panel Project del editor permite crear:
 
@@ -159,7 +159,7 @@ El panel Project del editor permite crear:
 - headers.
 - carpetas.
 
-Los archivos C y C++ se crean bajo `Source` para que participen en el build generado.
+Los archivos C y C++ se crean en la carpeta seleccionada en Project. Los proyectos antiguos pueden requerir actualizar `GAME_SOURCES` en su `CMakeLists.txt` para incluir carpetas fuera de `Source`.
 
 ## 8. API Publica De Juego
 
@@ -409,7 +409,7 @@ Si un proyecto externo no configura, pasa `JEVAING_ENGINE_ROOT`:
 cmake -S <project> -B <project>\.jevaing-build\Windows -DJEVAING_ENGINE_ROOT=<path-to-jevaing>
 ```
 
-Si archivos C/C++ generados no compilan, asegúrate de que esten bajo el directorio `Source` del proyecto.
+Si un proyecto antiguo no compila archivos C/C++ creados fuera de `Source`, actualiza el patrón `GAME_SOURCES` de su `CMakeLists.txt`.
 
 ## 19. Notas De Desarrollo
 
@@ -420,6 +420,8 @@ Al agregar soporte de plataforma, preferir smoke tests pequenos antes de portar 
 # Actualización del 25-11-2026
 
 Los nombres y rutas de proyectos se validan; el guardado de proyectos y escenas usa archivo temporal y copia `.bak`. La exportación Windows exige confiar explícitamente en los scripts CMake del proyecto y prepara las escenas seleccionadas. El editor sigue reproduciendo una copia de la escena: aún no ejecuta el código real del juego en Play. La ABI C v1 continúa experimental. Véase `TESTING.md` para pruebas ejecutadas y limitaciones.
+
+Actualización del 29-11-2026: Play ahora compila el C++ y ejecuta el juego en Game. La simulación interna sigue disponible mediante **Simulate Scene**.
 
 La ABI C experimental ahora incluye escenas, entidades, física básica de cajas y texturas. Un cargador nativo opcional para Windows admite interfaces C versionadas, manifiestos con dependencias y servicios del host. Ninguna de estas funciones constituye todavía un SDK o sistema de mods completo.
 

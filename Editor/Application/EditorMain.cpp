@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <tchar.h>
 #include <shobjidl.h>
+#include <shellapi.h>
 #include <lunasvg.h>
 
 #include <Jevaing/Jevaing.h>
@@ -14,8 +15,11 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,6 +63,11 @@ namespace
         LONG_PTR GameOriginalExStyle = 0;
         std::string GameExecutablePath;
         std::string PlayMessage;
+        std::future<Jevaing::Internal::BuildResult> PlayBuildFuture;
+        std::string PlayBuildProject;
+        std::filesystem::path PlayBuildScene;
+        bool PlayBuildPending = false;
+        bool PlayBuildCanceled = false;
         bool Paused = false;
         bool StepRequested = false;
         bool DirtyScene = false;
@@ -81,6 +90,8 @@ namespace
         std::string PendingPath;
         std::string ProjectSelectedDirectory;
         std::string ProjectSelectedAsset;
+        std::string ProjectDragCandidate;
+        ImVec2 ProjectDragOrigin{};
         std::string ProjectSearch;
         float ProjectTileSize = 86.0f;
         std::string NewAssetName = "NewScript.cpp";
@@ -614,6 +625,7 @@ namespace
         }
 
         StopPlayMode();
+        g_editor.PlayBuildCanceled = true;
         ClearEditorTextureViews();
         g_editor.Project = config;
         g_editor.EditScene = std::move(scene);
@@ -695,6 +707,7 @@ namespace
         }
 
         StopPlayMode();
+        g_editor.PlayBuildCanceled = true;
         g_editor.EditScene = std::move(scene);
         g_projectMode = DetectProjectMode(g_editor.EditScene, g_editor.Project.Name);
         g_editor.CurrentScenePath = selected.string();
@@ -707,6 +720,7 @@ namespace
     void CloseProject()
     {
         StopPlayMode();
+        g_editor.PlayBuildCanceled = true;
         ClearEditorTextureViews();
         g_editor.HasProject = false;
         g_editor.DirtyScene = false;
@@ -968,42 +982,6 @@ namespace
             ? g_editor.PlayScene : g_editor.EditScene;
     }
 
-    std::optional<std::filesystem::path> FindBuiltGame()
-    {
-        namespace fs = std::filesystem;
-        const fs::path projectDir = g_editor.Project.ProjectDirectory;
-        const fs::path output = g_editor.BuildSettings.OutputDirectory.empty()
-            ? projectDir / "Builds"
-            : (fs::path(g_editor.BuildSettings.OutputDirectory).is_absolute()
-                ? fs::path(g_editor.BuildSettings.OutputDirectory)
-                : projectDir / g_editor.BuildSettings.OutputDirectory);
-        const std::string exeName = g_editor.Project.Name + ".exe";
-        const std::string config = g_editor.BuildSettings.Configuration ==
-            Jevaing::Internal::BuildConfiguration::Debug ? "Debug" : "Release";
-        const std::vector<fs::path> candidates = {
-            output / exeName,
-            projectDir / ".jevaing-build" / "bin" / config / exeName,
-            projectDir / ".jevaing-build" / "bin" / "Release" / exeName,
-            projectDir / "Builds" / "Windows-x64-Release" / exeName,
-            projectDir.parent_path().parent_path() / "build" /
-                g_editor.Project.Name / exeName
-        };
-        for (const fs::path& candidate : candidates)
-        {
-            std::error_code ec;
-            if (!fs::is_regular_file(candidate, ec)) continue;
-            Jevaing::ProjectConfig builtProject;
-            std::string error;
-            if (Jevaing::Project::Load(
-                (candidate.parent_path() / "jevaing.project").string(),
-                builtProject, error) && builtProject.Name == g_editor.Project.Name)
-            {
-                return fs::absolute(candidate);
-            }
-        }
-        return std::nullopt;
-    }
-
     HWND FindGameWindow()
     {
         if (!g_editor.GameProcess) return nullptr;
@@ -1082,35 +1060,80 @@ namespace
 
     void StartPlayMode()
     {
-        if (!g_editor.HasProject || g_editor.Playing) return;
-        auto executable = FindBuiltGame();
-        if (!executable && g_editor.BuildSettings.TrustProjectBuildScripts &&
-            g_editor.BuildSettings.Target == Jevaing::Internal::BuildTarget::WindowsDesktopX64)
+        if (!g_editor.HasProject || g_editor.Playing || g_editor.PlayBuildPending) return;
+        Jevaing::Internal::BuildSettings playSettings = g_editor.BuildSettings;
+        playSettings.Target = Jevaing::Internal::BuildTarget::WindowsDesktopX64;
+        playSettings.OutputDirectory = (std::filesystem::path("Builds") /
+            (".jevaing-play-" + std::to_string(GetCurrentProcessId()))).string();
+        // Pressing Play explicitly requests a build of this project's C++ code.
+        playSettings.TrustProjectBuildScripts = true;
+        std::error_code pathError;
+        const std::filesystem::path sceneRelative = std::filesystem::relative(
+            g_editor.CurrentScenePath, g_editor.Project.ProjectDirectory, pathError);
+        if (pathError || sceneRelative.empty() || *sceneRelative.begin() == "..")
         {
-            Jevaing::Internal::Logger::Info("Compiling the game for Play...");
-            const Jevaing::Internal::BuildResult result =
-                Jevaing::Internal::BuildWindowsDesktop(
-                    g_editor.Project, g_editor.BuildSettings, false);
-            if (result.Success) executable = std::filesystem::path(result.OutputPath);
-            else
-            {
-                g_editor.PlayMessage = result.Message;
-                Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
-                g_editor.ShowGame = true;
-                return;
-            }
+            g_editor.PlayMessage = "Save the scene inside this project before pressing Play.";
+            Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
+            return;
         }
-        if (!executable)
+        playSettings.StartupScene = sceneRelative.generic_string();
+        if (std::find(playSettings.ScenesInBuild.begin(), playSettings.ScenesInBuild.end(),
+                playSettings.StartupScene) == playSettings.ScenesInBuild.end())
+            playSettings.ScenesInBuild.push_back(playSettings.StartupScene);
+
+        Jevaing::Internal::Logger::Info("Compiling current C++ code for Play...");
+        g_editor.PlayBuildProject = g_editor.Project.ProjectDirectory;
+        g_editor.PlayBuildScene = sceneRelative;
+        g_editor.PlayBuildCanceled = false;
+        g_editor.PlayBuildPending = true;
+        g_editor.PlayMessage = "Compiling C++ code for Play...";
+        g_editor.ShowGame = true;
+        const Jevaing::ProjectConfig project = g_editor.Project;
+        g_editor.PlayBuildFuture = std::async(std::launch::async,
+            [project, playSettings]()
+            {
+                return Jevaing::Internal::BuildWindowsDesktop(project, playSettings, false);
+            });
+    }
+
+    void FinishPlayBuild()
+    {
+        if (!g_editor.PlayBuildPending ||
+            g_editor.PlayBuildFuture.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) return;
+        Jevaing::Internal::BuildResult result;
+        try
         {
-            g_editor.PlayMessage = "No compiled game found. Enable trusted CMake scripts in Build Settings and press Play to compile, or build the project first.";
-            Jevaing::Internal::Logger::Warning(g_editor.PlayMessage);
+            result = g_editor.PlayBuildFuture.get();
+        }
+        catch (const std::exception& exception)
+        {
+            result.Message = std::string("Play compilation failed: ") + exception.what();
+        }
+        g_editor.PlayBuildPending = false;
+        if (g_editor.PlayBuildCanceled || !g_editor.HasProject ||
+            g_editor.PlayBuildProject != g_editor.Project.ProjectDirectory) return;
+        if (!result.Success)
+        {
+            g_editor.PlayMessage = result.Message;
+            Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
             g_editor.ShowGame = true;
             return;
         }
+        const std::filesystem::path executable(result.OutputPath);
+        const std::filesystem::path previewScene =
+            executable.parent_path() / g_editor.PlayBuildScene;
+        std::string sceneError;
+        if (!g_editor.EditScene.Save(previewScene.string(), sceneError))
+        {
+            g_editor.PlayMessage = "Could not stage the current scene for Play: " + sceneError;
+            Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
+            return;
+        }
 
-        const std::wstring file = executable->wstring();
+        const std::wstring file = executable.wstring();
         std::wstring command = L"\"" + file + L"\"";
-        const std::wstring directory = executable->parent_path().wstring();
+        const std::wstring directory = executable.parent_path().wstring();
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
@@ -1128,7 +1151,7 @@ namespace
         g_editor.GameEmbedded = false;
         g_editor.EmbedAttempted = false;
         g_editor.GameAspect = 16.0f / 9.0f;
-        g_editor.GameExecutablePath = executable->string();
+        g_editor.GameExecutablePath = executable.string();
         g_editor.Playing = true;
         g_editor.PlayingExternal = true;
         g_editor.PlayMessage.clear();
@@ -1136,8 +1159,6 @@ namespace
         g_editor.StepRequested = false;
         g_editor.ShowGame = true;
         ImGui::SetWindowFocus("Game");
-        if (g_editor.DirtyScene)
-            Jevaing::Internal::Logger::Warning("Unsaved scene edits are not in the compiled game. Save and rebuild to preview them.");
         Jevaing::Internal::Logger::Info("Running game: " + g_editor.GameExecutablePath);
     }
 
@@ -1345,14 +1366,14 @@ namespace
         const std::filesystem::path root(g_editor.Project.ProjectDirectory);
         std::error_code ec;
         const auto file = std::filesystem::weakly_canonical(source, ec);
-        const auto codeRoot = std::filesystem::weakly_canonical(root / "Source", ec);
+        const auto codeRoot = std::filesystem::weakly_canonical(root, ec);
         if (ec || !std::filesystem::is_regular_file(file) ||
             std::filesystem::is_symlink(file) || file.extension() != ".cpp") return;
         const auto relative = file.lexically_relative(codeRoot);
         if (relative.empty() || *relative.begin() == ".." || relative == ".") return;
         Jevaing::SceneEntity* entity = EditableScene().FindEntity(id);
         if (!entity) return;
-        const std::string script = (std::filesystem::path("Source") / relative).generic_string();
+        const std::string script = relative.generic_string();
         if (std::find(entity->Scripts.begin(), entity->Scripts.end(), script) ==
             entity->Scripts.end())
         {
@@ -1397,6 +1418,16 @@ namespace
                 AttachScriptToEntity(entity.Id,
                     std::string(static_cast<const char*>(payload->Data)));
             ImGui::EndDragDropTarget();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+            !g_editor.ProjectDragCandidate.empty())
+        {
+            const ImVec2 position = ImGui::GetMousePos();
+            const float dx = position.x - g_editor.ProjectDragOrigin.x;
+            const float dy = position.y - g_editor.ProjectDragOrigin.y;
+            if (dx * dx + dy * dy > 256.0f)
+                AttachScriptToEntity(entity.Id, g_editor.ProjectDragCandidate);
         }
 
         if (ImGui::BeginPopupContextItem())
@@ -1530,6 +1561,18 @@ namespace
         }
     }
 
+    void EditPhysicsMaterial(const char* id, Jevaing::PhysicsMaterial& material)
+    {
+        ImGui::PushID(id);
+        if (ImGui::DragFloat("Friction", &material.Friction, 0.01f, 0.0f, 1.0f))
+            MarkSceneChanged();
+        if (ImGui::DragFloat("Bounciness", &material.Restitution, 0.01f, 0.0f, 1.0f))
+            MarkSceneChanged();
+        if (ImGui::DragFloat("Density", &material.Density, 0.05f, 0.01f, 1000.0f))
+            MarkSceneChanged();
+        ImGui::PopID();
+    }
+
     template <typename Component>
     void RemoveComponentButton(const char* label, std::optional<Component>& component)
     {
@@ -1593,7 +1636,28 @@ namespace
         }
         ImGui::Separator();
         ImGui::SeparatorText("Scripts");
-        ImGui::TextDisabled("Drag a .cpp from Project onto this object in Hierarchy.");
+        ImGui::Button("Drop a .cpp here or onto this object in Hierarchy",
+            ImVec2(-1.0f, 34.0f));
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("JEVAING_CPP_SCRIPT"))
+                AttachScriptToEntity(entity->Id,
+                    std::string(static_cast<const char*>(payload->Data)));
+            ImGui::EndDragDropTarget();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+            !g_editor.ProjectDragCandidate.empty())
+        {
+            const ImVec2 position = ImGui::GetMousePos();
+            const float dx = position.x - g_editor.ProjectDragOrigin.x;
+            const float dy = position.y - g_editor.ProjectDragOrigin.y;
+            if (dx * dx + dy * dy > 256.0f)
+                AttachScriptToEntity(entity->Id, g_editor.ProjectDragCandidate);
+        }
+        if (std::filesystem::path(g_editor.ProjectSelectedAsset).extension() == ".cpp" &&
+            ImGui::Button("Attach selected .cpp"))
+            AttachScriptToEntity(entity->Id, g_editor.ProjectSelectedAsset);
         for (size_t index = 0; index < entity->Scripts.size();)
         {
             ImGui::PushID(static_cast<int>(index));
@@ -1861,6 +1925,11 @@ namespace
             {
                 MarkSceneChanged();
             }
+            if (ImGui::DragFloat("Linear damping##rb3d", &entity->RigidBody3D->LinearDamping,
+                0.01f, 0.0f, 100.0f)) MarkSceneChanged();
+            if (ImGui::DragFloat("Angular damping##rb3d", &entity->RigidBody3D->AngularDamping,
+                0.01f, 0.0f, 100.0f)) MarkSceneChanged();
+            if (ImGui::Checkbox("Enabled##rb3d", &entity->RigidBody3D->Enabled)) MarkSceneChanged();
             RemoveComponentButton("Remove RigidBody3D", entity->RigidBody3D);
         }
 
@@ -1868,10 +1937,12 @@ namespace
         {
             ImGui::SeparatorText("BoxCollider3DComponent");
             EditVec3("Size##box3d", entity->BoxCollider3D->Size);
+            EditVec3("Offset##box3d", entity->BoxCollider3D->Offset);
             if (ImGui::Checkbox("Trigger##box3d", &entity->BoxCollider3D->IsTrigger))
             {
                 MarkSceneChanged();
             }
+            EditPhysicsMaterial("box3d", entity->BoxCollider3D->Material);
             RemoveComponentButton("Remove BoxCollider3D", entity->BoxCollider3D);
         }
 
@@ -1882,6 +1953,8 @@ namespace
             {
                 MarkSceneChanged();
             }
+            EditVec3("Offset##sphere3d", entity->SphereCollider3D->Offset);
+            EditPhysicsMaterial("sphere3d", entity->SphereCollider3D->Material);
             if (ImGui::Checkbox("Trigger##sphere3d", &entity->SphereCollider3D->IsTrigger))
             {
                 MarkSceneChanged();
@@ -1900,6 +1973,10 @@ namespace
             {
                 MarkSceneChanged();
             }
+            EditVec3("Offset##capsule3d", entity->CapsuleCollider3D->Offset);
+            EditPhysicsMaterial("capsule3d", entity->CapsuleCollider3D->Material);
+            if (ImGui::Checkbox("Trigger##capsule3d", &entity->CapsuleCollider3D->IsTrigger))
+                MarkSceneChanged();
             RemoveComponentButton("Remove CapsuleCollider3D", entity->CapsuleCollider3D);
         }
 
@@ -1916,6 +1993,9 @@ namespace
                 MarkSceneChanged();
             if (ImGui::DragFloat("Linear damping", &entity->RigidBody2D->LinearDamping, 0.05f, 0.0f))
                 MarkSceneChanged();
+            if (ImGui::DragFloat("Angular damping##rb2d", &entity->RigidBody2D->AngularDamping,
+                0.01f, 0.0f, 100.0f)) MarkSceneChanged();
+            if (ImGui::Checkbox("Enabled##rb2d", &entity->RigidBody2D->Enabled)) MarkSceneChanged();
             RemoveComponentButton("Remove RigidBody2D", entity->RigidBody2D);
         }
 
@@ -1928,6 +2008,15 @@ namespace
                 entity->BoxCollider2D->Size = { size[0], size[1] };
                 MarkSceneChanged();
             }
+            float offset[2] = { entity->BoxCollider2D->Offset.X, entity->BoxCollider2D->Offset.Y };
+            if (ImGui::DragFloat2("Offset##box2d", offset, 0.05f))
+            {
+                entity->BoxCollider2D->Offset = { offset[0], offset[1] };
+                MarkSceneChanged();
+            }
+            if (ImGui::Checkbox("Trigger##box2d", &entity->BoxCollider2D->IsTrigger))
+                MarkSceneChanged();
+            EditPhysicsMaterial("box2d", entity->BoxCollider2D->Material);
             RemoveComponentButton("Remove BoxCollider2D", entity->BoxCollider2D);
         }
 
@@ -1938,7 +2027,77 @@ namespace
             {
                 MarkSceneChanged();
             }
+            float offset[2] = { entity->CircleCollider2D->Offset.X, entity->CircleCollider2D->Offset.Y };
+            if (ImGui::DragFloat2("Offset##circle2d", offset, 0.05f))
+            {
+                entity->CircleCollider2D->Offset = { offset[0], offset[1] };
+                MarkSceneChanged();
+            }
+            if (ImGui::Checkbox("Trigger##circle2d", &entity->CircleCollider2D->IsTrigger))
+                MarkSceneChanged();
+            EditPhysicsMaterial("circle2d", entity->CircleCollider2D->Material);
             RemoveComponentButton("Remove CircleCollider2D", entity->CircleCollider2D);
+        }
+
+        if (ImGui::Button("Add Physics 2D")) ImGui::OpenPopup("AddPhysics2DPopup");
+        if (ImGui::BeginPopup("AddPhysics2DPopup"))
+        {
+            if (ImGui::MenuItem("Static box collider (ground)"))
+            {
+                if (!entity->RigidBody2D) entity->RigidBody2D = Jevaing::RigidBody2DComponent{};
+                entity->RigidBody2D->Type = Jevaing::BodyType::Static;
+                if (!entity->BoxCollider2D) entity->BoxCollider2D = Jevaing::BoxCollider2DComponent{};
+                MarkSceneChanged();
+            }
+            if (ImGui::MenuItem("Dynamic body + box collider"))
+            {
+                if (!entity->RigidBody2D) entity->RigidBody2D = Jevaing::RigidBody2DComponent{};
+                entity->RigidBody2D->Type = Jevaing::BodyType::Dynamic;
+                if (!entity->BoxCollider2D) entity->BoxCollider2D = Jevaing::BoxCollider2DComponent{};
+                MarkSceneChanged();
+            }
+            if (ImGui::MenuItem("Dynamic body + circle collider"))
+            {
+                if (!entity->RigidBody2D) entity->RigidBody2D = Jevaing::RigidBody2DComponent{};
+                entity->RigidBody2D->Type = Jevaing::BodyType::Dynamic;
+                if (!entity->CircleCollider2D) entity->CircleCollider2D = Jevaing::CircleCollider2DComponent{};
+                MarkSceneChanged();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Add Physics 3D")) ImGui::OpenPopup("AddPhysics3DPopup");
+        if (ImGui::BeginPopup("AddPhysics3DPopup"))
+        {
+            if (ImGui::MenuItem("Static box collider (ground)"))
+            {
+                if (!entity->RigidBody3D) entity->RigidBody3D = Jevaing::RigidBody3DComponent{};
+                entity->RigidBody3D->Type = Jevaing::BodyType::Static;
+                if (!entity->BoxCollider3D) entity->BoxCollider3D = Jevaing::BoxCollider3DComponent{};
+                MarkSceneChanged();
+            }
+            if (ImGui::MenuItem("Dynamic body + box collider"))
+            {
+                if (!entity->RigidBody3D) entity->RigidBody3D = Jevaing::RigidBody3DComponent{};
+                entity->RigidBody3D->Type = Jevaing::BodyType::Dynamic;
+                if (!entity->BoxCollider3D) entity->BoxCollider3D = Jevaing::BoxCollider3DComponent{};
+                MarkSceneChanged();
+            }
+            if (ImGui::MenuItem("Dynamic body + sphere collider"))
+            {
+                if (!entity->RigidBody3D) entity->RigidBody3D = Jevaing::RigidBody3DComponent{};
+                entity->RigidBody3D->Type = Jevaing::BodyType::Dynamic;
+                if (!entity->SphereCollider3D) entity->SphereCollider3D = Jevaing::SphereCollider3DComponent{};
+                MarkSceneChanged();
+            }
+            if (ImGui::MenuItem("Dynamic body + capsule collider"))
+            {
+                if (!entity->RigidBody3D) entity->RigidBody3D = Jevaing::RigidBody3DComponent{};
+                entity->RigidBody3D->Type = Jevaing::BodyType::Dynamic;
+                if (!entity->CapsuleCollider3D) entity->CapsuleCollider3D = Jevaing::CapsuleCollider3DComponent{};
+                MarkSceneChanged();
+            }
+            ImGui::EndPopup();
         }
 
         if (ImGui::Button("Add Component"))
@@ -3443,24 +3602,28 @@ namespace
             extension == ".jpeg";
     }
 
-    void WriteProjectTextFile(const std::filesystem::path& path, const std::string& text)
+    bool WriteProjectTextFile(const std::filesystem::path& path, const std::string& text)
     {
         if (std::filesystem::exists(path))
         {
             Jevaing::Internal::Logger::Warning("File already exists: " + path.string());
-            return;
+            return false;
         }
 
-        std::filesystem::create_directories(path.parent_path());
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) return false;
         std::ofstream file(path);
         if (!file)
         {
             Jevaing::Internal::Logger::Error("Failed to create file: " + path.string());
-            return;
+            return false;
         }
 
         file << text;
+        if (!file) return false;
         Jevaing::Internal::Logger::Info("Created file: " + path.string());
+        return true;
     }
 
     std::vector<std::filesystem::directory_entry> ProjectEntries(
@@ -3526,24 +3689,8 @@ namespace
         ImGui::PopID();
     }
 
-    std::filesystem::path CodeCreationDirectory(const std::filesystem::path& selectedDirectory)
-    {
-        const std::filesystem::path sourceDirectory =
-            std::filesystem::path(g_editor.Project.ProjectDirectory) / "Source";
-        std::error_code ec;
-        const std::filesystem::path relative =
-            std::filesystem::relative(selectedDirectory, sourceDirectory, ec);
-        if (!ec && !relative.empty() && *relative.begin() != "..")
-        {
-            return selectedDirectory;
-        }
-
-        return sourceDirectory;
-    }
-
     void CreateProjectAssetFromMenu(const std::filesystem::path& directory)
     {
-        const std::filesystem::path codeDirectory = CodeCreationDirectory(directory);
         const char* names[] = { "NewScript.cpp", "NewModule.c", "NewHeader.h", "NewFolder" };
         const char* labels[] = { "C++ Script", "C Source", "Header", "Folder" };
         for (int kind = 0; kind < 4; ++kind)
@@ -3551,7 +3698,7 @@ namespace
             {
                 g_editor.NewAssetKind = kind;
                 g_editor.NewAssetName = names[kind];
-                g_editor.NewAssetDirectory = (kind == 3 ? directory : codeDirectory).string();
+                g_editor.NewAssetDirectory = directory.string();
                 g_editor.NewAssetError.clear();
                 g_editor.OpenNewAssetDialog = true;
             }
@@ -3581,17 +3728,25 @@ namespace
             {
                 const std::filesystem::path path =
                     std::filesystem::path(g_editor.NewAssetDirectory) / name;
-                if (std::filesystem::exists(path))
+                std::error_code ec;
+                const auto projectRoot = std::filesystem::weakly_canonical(
+                    g_editor.Project.ProjectDirectory, ec);
+                const auto parent = std::filesystem::weakly_canonical(path.parent_path(), ec);
+                const auto relativeParent = parent.lexically_relative(projectRoot);
+                if (ec || relativeParent.empty() || *relativeParent.begin() == "..")
+                    g_editor.NewAssetError = "Select a folder inside the project.";
+                else if (std::filesystem::exists(path))
                     g_editor.NewAssetError = "An asset with that name already exists.";
                 else
                 {
+                    bool created = false;
                     if (g_editor.NewAssetKind == 3)
-                        std::filesystem::create_directory(path);
+                        created = std::filesystem::create_directory(path, ec) && !ec;
                     else if (g_editor.NewAssetKind == 0)
                     {
                         const std::string scriptPath = path.lexically_relative(
                             g_editor.Project.ProjectDirectory).generic_string();
-                        WriteProjectTextFile(path,
+                        created = WriteProjectTextFile(path,
                             "#include <Jevaing/Jevaing.h>\n\nnamespace {\n"
                             "void Update(Jevaing::Scene& scene, Jevaing::EntityId entityId, double deltaTime)\n"
                             "{\n    auto* entity = scene.FindEntity(entityId);\n"
@@ -3601,11 +3756,17 @@ namespace
                             scriptPath + "\", Update); } };\nRegistration registration;\n}\n");
                     }
                     else if (g_editor.NewAssetKind == 1)
-                        WriteProjectTextFile(path, "void game_tick(float delta_time)\n{\n    (void)delta_time;\n}\n");
+                        created = WriteProjectTextFile(path, "void game_tick(float delta_time)\n{\n    (void)delta_time;\n}\n");
                     else
-                        WriteProjectTextFile(path, "#pragma once\n");
-                    g_editor.ProjectSelectedAsset = path.string();
-                    ImGui::CloseCurrentPopup();
+                        created = WriteProjectTextFile(path, "#pragma once\n");
+                    if (created)
+                    {
+                        g_editor.ProjectSelectedDirectory = path.parent_path().string();
+                        g_editor.ProjectSelectedAsset = path.string();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    else
+                        g_editor.NewAssetError = ec ? ec.message() : "Could not create the asset.";
                 }
             }
         }
@@ -3763,6 +3924,12 @@ namespace
                         const ImVec2 top = ImGui::GetCursorScreenPos();
                         ImGui::InvisibleButton("AssetTile", ImVec2(tile, tile + 18.0f));
                         if (entry.path().extension() == ".cpp" &&
+                            ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                        {
+                            g_editor.ProjectDragCandidate = path;
+                            g_editor.ProjectDragOrigin = ImGui::GetMousePos();
+                        }
+                        if (entry.path().extension() == ".cpp" &&
                             ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
                         {
                             ImGui::SetDragDropPayload("JEVAING_CPP_SCRIPT", path.c_str(),
@@ -3838,6 +4005,18 @@ namespace
                                 }
                                 else if (extension == ".scene")
                                     RequestPendingAction(PendingEditorAction::LoadScene, path);
+                                else if (entry.path().filename() == "jevaing.project")
+                                    RequestPendingAction(PendingEditorAction::LoadProject, path);
+                                else
+                                {
+                                    const auto widePath = entry.path().wstring();
+                                    const auto result = reinterpret_cast<intptr_t>(ShellExecuteW(
+                                        g_hwnd, L"open", widePath.c_str(), nullptr, nullptr,
+                                        SW_SHOWNORMAL));
+                                    if (result <= 32)
+                                        Jevaing::Internal::Logger::Error(
+                                            "Could not open file with its default application: " + path);
+                                }
                             }
                             ImGui::SetTooltip("%s", path.c_str());
                         }
@@ -3985,6 +4164,7 @@ namespace
         ImGui::InputText("Output", &g_editor.BuildSettings.OutputDirectory);
         ImGui::Checkbox("Trust this project's CMake build scripts", &g_editor.BuildSettings.TrustProjectBuildScripts);
 
+        ImGui::BeginDisabled(g_editor.PlayBuildPending);
         if (ImGui::Button("Build"))
         {
             if (!g_editor.HasProject)
@@ -4028,6 +4208,7 @@ namespace
                 Jevaing::Internal::Logger::Warning("Build & Run is implemented only for Windows Desktop x64.");
             }
         }
+        ImGui::EndDisabled();
 
         ImGui::End();
     }
@@ -4148,7 +4329,17 @@ namespace
             }
 
             ImGui::SetCursorPosX(ImGui::GetWindowWidth() * 0.5f - 94.0f);
-            if (!g_editor.Playing)
+            if (g_editor.PlayBuildPending)
+            {
+                ImGui::TextDisabled("Compiling...");
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel Play"))
+                {
+                    g_editor.PlayBuildCanceled = true;
+                    g_editor.PlayMessage = "Play canceled. Compilation will finish in the background.";
+                }
+            }
+            else if (!g_editor.Playing)
             {
                 if (ImGui::Button("Play"))
                 {
@@ -4295,6 +4486,7 @@ namespace
 
     void RenderEditor(double deltaTime)
     {
+        FinishPlayBuild();
         if (g_editor.HasProject && ImGui::GetIO().KeyCtrl &&
             !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_S))
             SaveScene();
@@ -4480,6 +4672,8 @@ namespace
             ImGui::NewFrame();
 
             RenderEditor(deltaTime);
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                g_editor.ProjectDragCandidate.clear();
 
             ImGui::Render();
             const float clearColor[4] = { 0.08f, 0.09f, 0.11f, 1.0f };
