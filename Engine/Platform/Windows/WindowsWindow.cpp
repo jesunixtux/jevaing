@@ -49,10 +49,58 @@ namespace
         return result;
     }
 
-    bool TryMapKey(WPARAM virtualKey, Jevaing::Key& key)
+    bool TryMapKey(WPARAM virtualKey, LPARAM lParam, Jevaing::Key& key)
     {
+        using Jevaing::Key;
+        const bool extended = (lParam & (1 << 24)) != 0;
+        if (virtualKey >= '0' && virtualKey <= '9')
+        {
+            key = static_cast<Key>(static_cast<int>(Key::Alpha0) + static_cast<int>(virtualKey - '0'));
+            return true;
+        }
+        if (virtualKey >= VK_F1 && virtualKey <= VK_F12)
+        {
+            key = static_cast<Key>(static_cast<int>(Key::F1) + static_cast<int>(virtualKey - VK_F1));
+            return true;
+        }
         switch (virtualKey)
         {
+            case 'B': key = Key::B; return true;
+            case 'C': key = Key::C; return true;
+            case 'E': key = Key::E; return true;
+            case 'F': key = Key::F; return true;
+            case 'G': key = Key::G; return true;
+            case 'H': key = Key::H; return true;
+            case 'I': key = Key::I; return true;
+            case 'J': key = Key::J; return true;
+            case 'K': key = Key::K; return true;
+            case 'L': key = Key::L; return true;
+            case 'M': key = Key::M; return true;
+            case 'N': key = Key::N; return true;
+            case 'O': key = Key::O; return true;
+            case 'P': key = Key::P; return true;
+            case 'Q': key = Key::Q; return true;
+            case 'R': key = Key::R; return true;
+            case 'T': key = Key::T; return true;
+            case 'U': key = Key::U; return true;
+            case 'V': key = Key::V; return true;
+            case 'X': key = Key::X; return true;
+            case 'Y': key = Key::Y; return true;
+            case 'Z': key = Key::Z; return true;
+            case VK_SHIFT:
+                key = MapVirtualKeyW(static_cast<UINT>((lParam >> 16) & 0xff), MAPVK_VSC_TO_VK_EX) == VK_RSHIFT
+                    ? Key::RightShift : Key::LeftShift;
+                return true;
+            case VK_CONTROL: key = extended ? Key::RightControl : Key::LeftControl; return true;
+            case VK_MENU: key = extended ? Key::RightAlt : Key::LeftAlt; return true;
+            case VK_TAB: key = Key::Tab; return true;
+            case VK_BACK: key = Key::Backspace; return true;
+            case VK_DELETE: key = Key::Delete; return true;
+            case VK_INSERT: key = Key::Insert; return true;
+            case VK_HOME: key = Key::Home; return true;
+            case VK_END: key = Key::End; return true;
+            case VK_PRIOR: key = Key::PageUp; return true;
+            case VK_NEXT: key = Key::PageDown; return true;
             case 'W': key = Jevaing::Key::W; return true;
             case 'A': key = Jevaing::Key::A; return true;
             case 'S': key = Jevaing::Key::S; return true;
@@ -220,15 +268,16 @@ namespace Jevaing::Platform
         switch (message)
         {
             case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
             {
                 Jevaing::Key key;
 
-                if (TryMapKey(wParam, key))
+                if (TryMapKey(wParam, lParam, key))
                 {
                     Internal::InputState::SetKeyState(key, true);
                 }
 
-                if (wParam == VK_ESCAPE)
+                if (wParam == VK_ESCAPE && Internal::InputState::GetQuitOnEscape())
                 {
                     DestroyWindow(hwnd);
                     return 0;
@@ -238,10 +287,11 @@ namespace Jevaing::Platform
             }
 
             case WM_KEYUP:
+            case WM_SYSKEYUP:
             {
                 Jevaing::Key key;
 
-                if (TryMapKey(wParam, key))
+                if (TryMapKey(wParam, lParam, key))
                 {
                     Internal::InputState::SetKeyState(key, false);
                 }

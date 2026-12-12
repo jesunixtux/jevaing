@@ -93,6 +93,14 @@ namespace Jevaing::Internal
             const Color& tint
         ) override;
 
+        void DrawSpriteQuad(
+            const std::shared_ptr<const Texture2D>& texture,
+            const Vec2 (&corners)[4],
+            const Color& tint,
+            bool flipX,
+            bool flipY
+        ) override;
+
         void SetCamera(const PerspectiveCamera& camera) override;
         void DrawSkybox(const Skybox& skybox) override;
 
@@ -171,6 +179,7 @@ namespace Jevaing::Internal
         ID3D11Buffer* m_vertexBuffer = nullptr;
         ID3D11RasterizerState* m_rasterizerState = nullptr;
         ID3D11SamplerState* m_samplerState = nullptr;
+        ID3D11BlendState* m_alphaBlendState = nullptr;
         D3D11_VIEWPORT m_viewport = {};
     };
 }

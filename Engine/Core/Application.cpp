@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -14,8 +15,11 @@
 
 #include "Application.h"
 #include "CommandLine.h"
+#include "ComponentValidation.h"
+#include "GameplayApiTest.h"
 #include "InputState.h"
 #include "Logger.h"
+#include "RuntimeState.h"
 #include "Timer.h"
 #include "Window.h"
 #include "../Build/BuildSystem.h"
@@ -819,8 +823,20 @@ namespace Jevaing::Internal
             success &= ReportTest(std::filesystem::exists(projectDir / "Source" / "Game.cpp"), "Template has Source/Game.cpp");
             success &= ReportTest(std::filesystem::exists(projectDir / "CMakeLists.txt"), "Template has CMakeLists.txt");
 
+            success &= ReportTest(
+                CheckScript(projectDir.string(), "Source/PlayerController.cpp") == ScriptStatus::Ok,
+                "Template PlayerController.cpp is a registered Behaviour");
+
             ProjectConfig config;
             success &= ReportTest(Project::Load(projectFile, config, error), "Template project loads");
+
+            Scene templateScene;
+            const bool sceneLoaded = templateScene.Load((projectDir / "Scenes" / "main.scene").string(),
+                (projectDir / "Assets").string(), error);
+            const SceneEntity* templatePlayer = sceneLoaded ? templateScene.FindEntityByName("Player") : nullptr;
+            success &= ReportTest(templatePlayer && templatePlayer->Tag == "Player" &&
+                templatePlayer->Scripts == std::vector<std::string>{ "Source/PlayerController.cpp" },
+                "Template scene attaches PlayerController to Player");
 
             std::filesystem::remove_all(tempRoot);
             return success ? 0 : 2;
@@ -846,6 +862,30 @@ namespace Jevaing::Internal
             ) ? 0 : 2;
         }
 
+        int RunComponentValidationTest()
+        {
+            std::string error;
+            const bool passed = ComponentValidationTest(error);
+            return ReportTest(passed,
+                passed ? "Inspector physics and script validation reports invalid setups" : error) ? 0 : 2;
+        }
+
+        int RunComponentRoundTripTest()
+        {
+            std::string error;
+            const bool passed = ComponentRoundTripTest(error);
+            return ReportTest(passed,
+                passed ? "Every physics and UI component field survives Scene save/load" : error) ? 0 : 2;
+        }
+
+        int RunBuildCancelTest()
+        {
+            std::string error;
+            const bool passed = CancellableProcessTest(error);
+            return ReportTest(passed,
+                passed ? "Build processes are hidden, captured and cancellable" : error) ? 0 : 2;
+        }
+
         int RunWindowsBuildTest()
         {
             const std::filesystem::path tempRoot =
@@ -868,6 +908,22 @@ namespace Jevaing::Internal
                 return ReportTest(false, error) ? 0 : 2;
             }
 
+            // Sources outside Source/ and in subfolders must compile too. Rotator.cpp
+            // calls Helper.c, so linking fails if either file is skipped.
+            {
+                const std::filesystem::path root(project.ProjectDirectory);
+                std::filesystem::create_directories(root / "Source" / "Gameplay");
+                std::filesystem::create_directories(root / "Assets" / "Scripts");
+                std::ofstream(root / "Source" / "Gameplay" / "Helper.c") <<
+                    "int JevaingHelperValue(void) { return 42; }\n";
+                std::ofstream(root / "Assets" / "Scripts" / "Rotator.cpp") <<
+                    "#include <Jevaing/Jevaing.h>\n"
+                    "extern \"C\" int JevaingHelperValue(void);\n"
+                    "namespace { void Update(Jevaing::Scene&, Jevaing::EntityId, double) {}\n"
+                    "struct R { R() { if (JevaingHelperValue() == 42) "
+                    "Jevaing::RegisterScript(\"Assets/Scripts/Rotator.cpp\", Update); } } r; }\n";
+            }
+
             const std::string alternateScene = "Scenes/alternate.scene";
             Scene alternate("alternate");
             if (!alternate.Save((std::filesystem::path(project.ProjectDirectory) / alternateScene).string(), error))
@@ -886,8 +942,25 @@ namespace Jevaing::Internal
             settings.TrustProjectBuildScripts = true;
             settings.SmokeTestExport = true;
 
-            const BuildResult result = BuildWindowsDesktop(project, settings, false);
+            BuildProgress progress;
+            const BuildResult result = BuildWindowsDesktop(project, settings, false, &progress);
+            const std::vector<std::string> buildLines = progress.TakeLines();
+            const bool compiledRotator = std::any_of(buildLines.begin(), buildLines.end(),
+                [](const std::string& line) { return line.find("Rotator.cpp") != std::string::npos; });
             const std::filesystem::path exportRoot = std::filesystem::path(result.OutputPath).parent_path();
+            bool exportHasTemporaryFiles = false;
+            std::error_code walkError;
+            if (result.Success)
+                for (std::filesystem::recursive_directory_iterator it(exportRoot, walkError), end;
+                    !walkError && it != end; it.increment(walkError))
+                {
+                    const std::string name = it->path().filename().string();
+                    if (name == ".jevaing-build" || name == PlayBuildFolderName() ||
+                        name.rfind(".jevaing-play-", 0) == 0 || name.find(".old-") != std::string::npos)
+                        exportHasTemporaryFiles = true;
+                }
+            if (!result.Success)
+                for (const std::string& line : result.ErrorLines) Logger::Error(line);
             ProjectConfig exported;
             const bool success =
                 result.Success &&
@@ -896,9 +969,16 @@ namespace Jevaing::Internal
                 Project::Load((exportRoot / "jevaing.project").string(), exported, error) &&
                 exported.StartupScene == alternateScene &&
                 std::filesystem::exists(exportRoot / alternateScene) &&
-                !std::filesystem::exists(exportRoot / project.StartupScene);
+                !std::filesystem::exists(exportRoot / project.StartupScene) &&
+                compiledRotator && !exportHasTemporaryFiles &&
+                std::filesystem::exists(exportRoot / "Assets");
+            if (result.Success && !compiledRotator)
+                error = "Assets/Scripts/Rotator.cpp was not compiled.";
+            if (result.Success && exportHasTemporaryFiles)
+                error = "Export contains build or Play temporary files.";
 
-            std::filesystem::remove_all(tempRoot);
+            std::error_code removeError;
+            std::filesystem::remove_all(tempRoot, removeError);
 
             return ReportTest(
                 success,
@@ -1288,6 +1368,30 @@ namespace Jevaing::Internal
         if (options.PlayModeRestoreTest)
         {
             return RunPlayModeRestoreTest();
+        }
+
+        if (options.ComponentValidationTest)
+        {
+            return RunComponentValidationTest();
+        }
+
+        if (options.ComponentRoundTripTest)
+        {
+            return RunComponentRoundTripTest();
+        }
+
+        if (options.GameplayApiTest)
+        {
+            std::string error;
+            const bool passed = GameplayApiTest(error);
+            return ReportTest(passed, passed
+                ? "Unity-style gameplay API: Behaviour lifecycle, Instantiate, prefabs, PlayerPrefs, audio"
+                : error) ? 0 : 2;
+        }
+
+        if (options.BuildCancelTest)
+        {
+            return RunBuildCancelTest();
         }
 
         if (options.WindowsBuildTest)
@@ -1689,6 +1793,10 @@ namespace Jevaing::Internal
         int lastWidth = window->GetWidth();
         int lastHeight = window->GetHeight();
 
+        RuntimeState::Reset();
+        RuntimeState::SetScreenSize(lastWidth, lastHeight);
+        InputState::SetQuitOnEscape(!config || config->QuitOnEscape);
+
         if (clientMode)
         {
             InputState::Reset();
@@ -1742,10 +1850,13 @@ namespace Jevaing::Internal
             }
 
             const double deltaTime = timer.Tick();
+            if (drawable) RuntimeState::SetScreenSize(currentWidth, currentHeight);
+            RuntimeState::BeginFrame(deltaTime);
 
             if (clientMode)
             {
-                game->OnUpdate(deltaTime);
+                // Scaled and clamped like Unity's Time.deltaTime.
+                game->OnUpdate(static_cast<double>(Jevaing::Time::DeltaTime()));
                 ++updateCalls;
             }
 
@@ -1790,6 +1901,12 @@ namespace Jevaing::Internal
 
             ++frameCount;
 
+            if (Jevaing::Application::IsQuitRequested())
+            {
+                Logger::Info("Application::Quit requested.");
+                break;
+            }
+
             if (options.HasFrameLimit && frameCount >= options.FrameLimit)
             {
                 Logger::Info(
@@ -1811,6 +1928,7 @@ namespace Jevaing::Internal
             game->OnStop();
             InputState::Reset();
         }
+        Jevaing::Audio::Shutdown();
 
         if (exitCode == 0 && options.PenguinGraphicsTest)
         {

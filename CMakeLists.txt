@@ -12,6 +12,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(JEVAING_BUILD_C_SAMPLE "Build pure C game and ABI test." OFF)
 option(JEVAING_BUILD_SKYDODGE_SAMPLE "Build the small 2D game smoke test." OFF)
+option(JEVAING_BUILD_COINRUSH_SAMPLE "Build the CoinRush2D sample (Unity-style Behaviours, prefabs, audio)." OFF)
+option(JEVAING_BUILD_ROLLER3D_SAMPLE "Build the Roller3D sample (3D Behaviours, physics forces, triggers)." OFF)
 option(JEVAING_BUILD_SANDBOX "Build the Jevaing Sandbox executable." ON)
 option(JEVAING_BUILD_EDITOR "Build the Jevaing first-party editor." ON)
 option(JEVAING_BUILD_XBOX_SMOKE_TEST "Build the experimental Xbox smoke test sample." ON)
@@ -152,11 +154,17 @@ add_subdirectory(Api)
 
 # Jevaing core
 add_library(JevaingEngine STATIC
+    Engine/Audio/Audio.cpp
+    Engine/Audio/StbVorbis.c
     Engine/Build/BuildSystem.cpp
     Engine/Core/AssetManager.cpp
+    Engine/Core/Behaviour.cpp
+    Engine/Core/Runtime.cpp
     Engine/Core/JevaingC.cpp
     Engine/Core/Application.cpp
     Engine/Core/CommandLine.cpp
+    Engine/Core/ComponentValidation.cpp
+    Engine/Core/GameplayApiTest.cpp
     Engine/Core/Input.cpp
     Engine/Core/Logger.cpp
     Engine/Core/Project.cpp
@@ -193,6 +201,8 @@ if(WIN32)
             dxgi
             d3dcompiler
             xinput
+            xaudio2
+            ole32
     )
 else()
     target_sources(JevaingEngine PRIVATE
@@ -362,6 +372,50 @@ if(JEVAING_BUILD_SKYDODGE_SAMPLE)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Samples/SkyDodge2D/jevaing.project"
             "$<TARGET_FILE_DIR:SkyDodge2D>/jevaing.project"
+        VERBATIM)
+endif()
+
+if(JEVAING_BUILD_COINRUSH_SAMPLE)
+    file(GLOB COINRUSH_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Samples/CoinRush2D/Source/*.cpp")
+    add_executable(CoinRush2D ${COINRUSH_SOURCES})
+    target_include_directories(CoinRush2D PRIVATE Samples/CoinRush2D/Source)
+    target_link_libraries(CoinRush2D PRIVATE JevaingEngine)
+    set_target_properties(CoinRush2D PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/bin/CoinRush2D/Debug"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/CoinRush2D/Release")
+    add_custom_command(TARGET CoinRush2D POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/CoinRush2D/Assets"
+            "$<TARGET_FILE_DIR:CoinRush2D>/Assets"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/CoinRush2D/Scenes"
+            "$<TARGET_FILE_DIR:CoinRush2D>/Scenes"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/CoinRush2D/jevaing.project"
+            "$<TARGET_FILE_DIR:CoinRush2D>/jevaing.project"
+        VERBATIM)
+endif()
+
+if(JEVAING_BUILD_ROLLER3D_SAMPLE)
+    file(GLOB ROLLER_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Roller3D/Source/*.cpp")
+    add_executable(Roller3D ${ROLLER_SOURCES})
+    target_include_directories(Roller3D PRIVATE Samples/Roller3D/Source)
+    target_link_libraries(Roller3D PRIVATE JevaingEngine)
+    set_target_properties(Roller3D PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/bin/Roller3D/Debug"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/Roller3D/Release")
+    add_custom_command(TARGET Roller3D POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Roller3D/Assets"
+            "$<TARGET_FILE_DIR:Roller3D>/Assets"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Roller3D/Scenes"
+            "$<TARGET_FILE_DIR:Roller3D>/Scenes"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Roller3D/jevaing.project"
+            "$<TARGET_FILE_DIR:Roller3D>/jevaing.project"
         VERBATIM)
 endif()
 

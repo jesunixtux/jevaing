@@ -524,6 +524,21 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
             return false;
         }
 
+        D3D11_BLEND_DESC blendDesc = {};
+        blendDesc.RenderTarget[0].BlendEnable = TRUE;
+        blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(m_device->CreateBlendState(&blendDesc, &m_alphaBlendState)) || !m_alphaBlendState)
+        {
+            Logger::Error("DirectX 11 failed to create the 2D alpha blend state.");
+            return false;
+        }
+
         return EnsureVertexCapacity(256);
     }
 
@@ -818,6 +833,37 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         batch.StartVertex = m_frame2DVertices.size();
         Append2DQuadVertices(m_frame2DVertices, center, size, tint);
         batch.VertexCount = m_frame2DVertices.size() - batch.StartVertex;
+        batch.Texture = texture;
+        batch.Constants.TextureState[0] = texture && !texture->Empty() ? 1.0f : 0.0f;
+        m_2DDrawBatches.push_back(batch);
+    }
+
+    void D3D11Renderer::DrawSpriteQuad(
+        const std::shared_ptr<const Texture2D>& texture,
+        const Vec2 (&corners)[4],
+        const Color& tint,
+        bool flipX,
+        bool flipY
+    )
+    {
+        const float u0 = flipX ? 1.0f : 0.0f;
+        const float u1 = flipX ? 0.0f : 1.0f;
+        const float v0 = flipY ? 1.0f : 0.0f;
+        const float v1 = flipY ? 0.0f : 1.0f;
+        auto vertex = [&](const Vec2& position, float u, float v) -> D3D11Vertex
+        {
+            return { { position.X, position.Y, 0.0f }, { 0.0f, 0.0f, -1.0f }, { u, v },
+                { tint.R, tint.G, tint.B, tint.A } };
+        };
+        D3D112DDrawBatch batch;
+        batch.StartVertex = m_frame2DVertices.size();
+        m_frame2DVertices.push_back(vertex(corners[0], u0, v0));
+        m_frame2DVertices.push_back(vertex(corners[1], u1, v0));
+        m_frame2DVertices.push_back(vertex(corners[2], u1, v1));
+        m_frame2DVertices.push_back(vertex(corners[0], u0, v0));
+        m_frame2DVertices.push_back(vertex(corners[2], u1, v1));
+        m_frame2DVertices.push_back(vertex(corners[3], u0, v1));
+        batch.VertexCount = 6;
         batch.Texture = texture;
         batch.Constants.TextureState[0] = texture && !texture->Empty() ? 1.0f : 0.0f;
         m_2DDrawBatches.push_back(batch);
@@ -1546,6 +1592,10 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         m_context->PSSetShader(m_pixelShader2D, nullptr, 0);
         m_context->PSSetConstantBuffers(0, 1, &m_constantBuffer);
         m_context->PSSetSamplers(0, 1, &m_samplerState);
+        // Straight alpha blending so PNG sprites with transparency and
+        // semi-transparent tints/UI panels look right.
+        const float blendFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        m_context->OMSetBlendState(m_alphaBlendState, blendFactor, 0xffffffff);
 
         for (const D3D112DDrawBatch& batch : m_2DDrawBatches)
         {
@@ -1567,6 +1617,7 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
 
         ID3D11ShaderResourceView* nullTexture = nullptr;
         m_context->PSSetShaderResources(0, 1, &nullTexture);
+        m_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
     }
 
     void D3D11Renderer::Flush3DDrawCommands()
@@ -1694,6 +1745,12 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         {
             m_samplerState->Release();
             m_samplerState = nullptr;
+        }
+
+        if (m_alphaBlendState)
+        {
+            m_alphaBlendState->Release();
+            m_alphaBlendState = nullptr;
         }
 
         if (m_rasterizerState)

@@ -10,6 +10,14 @@ namespace Jevaing
     {
         float X = 0.0f;
         float Y = 0.0f;
+
+        // Unity-style constants: Vec2::Up() == Vector2.up.
+        static Vec2 Zero() { return { 0.0f, 0.0f }; }
+        static Vec2 One() { return { 1.0f, 1.0f }; }
+        static Vec2 Up() { return { 0.0f, 1.0f }; }
+        static Vec2 Down() { return { 0.0f, -1.0f }; }
+        static Vec2 Left() { return { -1.0f, 0.0f }; }
+        static Vec2 Right() { return { 1.0f, 0.0f }; }
     };
 
     inline Vec2 operator+(const Vec2& left, const Vec2& right)
@@ -49,11 +57,33 @@ namespace Jevaing
         return value * (1.0f / length);
     }
 
+    inline Vec2 operator*(float scale, const Vec2& value) { return value * scale; }
+    inline Vec2 operator/(const Vec2& value, float divisor) { return { value.X / divisor, value.Y / divisor }; }
+    inline Vec2 operator-(const Vec2& value) { return { -value.X, -value.Y }; }
+    inline Vec2& operator+=(Vec2& left, const Vec2& right) { left = left + right; return left; }
+    inline Vec2& operator-=(Vec2& left, const Vec2& right) { left = left - right; return left; }
+    inline Vec2& operator*=(Vec2& left, float scale) { left = left * scale; return left; }
+    inline bool operator==(const Vec2& left, const Vec2& right) { return left.X == right.X && left.Y == right.Y; }
+    inline bool operator!=(const Vec2& left, const Vec2& right) { return !(left == right); }
+    inline float Distance(const Vec2& a, const Vec2& b) { return Length(a - b); }
+    inline Vec2 Lerp(const Vec2& a, const Vec2& b, float t) { return a + (b - a) * t; }
+
     struct Vec3
     {
         float X = 0.0f;
         float Y = 0.0f;
         float Z = 0.0f;
+
+        // Unity-style constants: Vec3::Up() == Vector3.up. Jevaing is left-handed
+        // like Unity: +Z is forward, +Y is up, +X is right.
+        static Vec3 Zero() { return { 0.0f, 0.0f, 0.0f }; }
+        static Vec3 One() { return { 1.0f, 1.0f, 1.0f }; }
+        static Vec3 Up() { return { 0.0f, 1.0f, 0.0f }; }
+        static Vec3 Down() { return { 0.0f, -1.0f, 0.0f }; }
+        static Vec3 Left() { return { -1.0f, 0.0f, 0.0f }; }
+        static Vec3 Right() { return { 1.0f, 0.0f, 0.0f }; }
+        static Vec3 Forward() { return { 0.0f, 0.0f, 1.0f }; }
+        static Vec3 Back() { return { 0.0f, 0.0f, -1.0f }; }
     };
 
     struct Color
@@ -62,7 +92,24 @@ namespace Jevaing
         float G = 1.0f;
         float B = 1.0f;
         float A = 1.0f;
+
+        static Color White() { return { 1.0f, 1.0f, 1.0f, 1.0f }; }
+        static Color Black() { return { 0.0f, 0.0f, 0.0f, 1.0f }; }
+        static Color Red() { return { 1.0f, 0.0f, 0.0f, 1.0f }; }
+        static Color Green() { return { 0.0f, 1.0f, 0.0f, 1.0f }; }
+        static Color Blue() { return { 0.0f, 0.0f, 1.0f, 1.0f }; }
+        static Color Yellow() { return { 1.0f, 0.92f, 0.016f, 1.0f }; }
+        static Color Cyan() { return { 0.0f, 1.0f, 1.0f, 1.0f }; }
+        static Color Magenta() { return { 1.0f, 0.0f, 1.0f, 1.0f }; }
+        static Color Gray() { return { 0.5f, 0.5f, 0.5f, 1.0f }; }
+        static Color Clear() { return { 0.0f, 0.0f, 0.0f, 0.0f }; }
     };
+
+    inline Color Lerp(const Color& a, const Color& b, float t)
+    {
+        return { a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t,
+            a.B + (b.B - a.B) * t, a.A + (b.A - a.A) * t };
+    }
 
     inline Vec3 operator+(const Vec3& left, const Vec3& right)
     {
@@ -109,6 +156,18 @@ namespace Jevaing
 
         return value * (1.0f / length);
     }
+
+    inline Vec3 operator*(float scale, const Vec3& value) { return value * scale; }
+    inline Vec3 operator/(const Vec3& value, float divisor) { return { value.X / divisor, value.Y / divisor, value.Z / divisor }; }
+    inline Vec3 operator-(const Vec3& value) { return { -value.X, -value.Y, -value.Z }; }
+    inline Vec3& operator+=(Vec3& left, const Vec3& right) { left = left + right; return left; }
+    inline Vec3& operator-=(Vec3& left, const Vec3& right) { left = left - right; return left; }
+    inline Vec3& operator*=(Vec3& left, float scale) { left = left * scale; return left; }
+    inline bool operator==(const Vec3& left, const Vec3& right) { return left.X == right.X && left.Y == right.Y && left.Z == right.Z; }
+    inline bool operator!=(const Vec3& left, const Vec3& right) { return !(left == right); }
+    inline float Distance(const Vec3& a, const Vec3& b) { return Length(a - b); }
+    inline Vec3 Lerp(const Vec3& a, const Vec3& b, float t) { return a + (b - a) * t; }
+    inline Vec3 Scale(const Vec3& a, const Vec3& b) { return { a.X * b.X, a.Y * b.Y, a.Z * b.Z }; }
 
     struct Mat4
     {
@@ -245,6 +304,61 @@ namespace Jevaing
         }
 
         return result;
+    }
+
+    // General 4x4 inverse. Returns identity when the matrix is singular.
+    inline Mat4 Inverse(const Mat4& matrix)
+    {
+        float a[4][8] = {};
+        for (int row = 0; row < 4; ++row)
+        {
+            for (int column = 0; column < 4; ++column)
+            {
+                a[row][column] = matrix.M[row][column];
+                a[row][column + 4] = row == column ? 1.0f : 0.0f;
+            }
+        }
+        for (int column = 0; column < 4; ++column)
+        {
+            int pivot = column;
+            for (int row = column + 1; row < 4; ++row)
+                if (std::fabs(a[row][column]) > std::fabs(a[pivot][column])) pivot = row;
+            if (std::fabs(a[pivot][column]) < 1e-12f) return Mat4::Identity();
+            if (pivot != column)
+                for (int k = 0; k < 8; ++k) { const float t = a[column][k]; a[column][k] = a[pivot][k]; a[pivot][k] = t; }
+            const float inv = 1.0f / a[column][column];
+            for (int k = 0; k < 8; ++k) a[column][k] *= inv;
+            for (int row = 0; row < 4; ++row)
+            {
+                if (row == column) continue;
+                const float factor = a[row][column];
+                for (int k = 0; k < 8; ++k) a[row][k] -= factor * a[column][k];
+            }
+        }
+        Mat4 result = {};
+        for (int row = 0; row < 4; ++row)
+            for (int column = 0; column < 4; ++column)
+                result.M[row][column] = a[row][column + 4];
+        return result;
+    }
+
+    // Row-vector convention used by the whole engine: p' = p * M.
+    inline Vec3 TransformPoint(const Mat4& matrix, const Vec3& point)
+    {
+        return {
+            point.X * matrix.M[0][0] + point.Y * matrix.M[1][0] + point.Z * matrix.M[2][0] + matrix.M[3][0],
+            point.X * matrix.M[0][1] + point.Y * matrix.M[1][1] + point.Z * matrix.M[2][1] + matrix.M[3][1],
+            point.X * matrix.M[0][2] + point.Y * matrix.M[1][2] + point.Z * matrix.M[2][2] + matrix.M[3][2]
+        };
+    }
+
+    inline Vec3 TransformDirection(const Mat4& matrix, const Vec3& direction)
+    {
+        return {
+            direction.X * matrix.M[0][0] + direction.Y * matrix.M[1][0] + direction.Z * matrix.M[2][0],
+            direction.X * matrix.M[0][1] + direction.Y * matrix.M[1][1] + direction.Z * matrix.M[2][1],
+            direction.X * matrix.M[0][2] + direction.Y * matrix.M[1][2] + direction.Z * matrix.M[2][2]
+        };
     }
 
     struct Transform

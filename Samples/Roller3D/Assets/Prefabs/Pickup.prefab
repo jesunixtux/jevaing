@@ -1,0 +1,18 @@
+scene=Pickup
+skybox.enabled=0
+
+# Spinning gold cube. Static trigger collider: the ball rolls through it.
+[entity]
+id=1
+name=Pickup
+parent=0
+position=0,0.6,0
+rotation=0.6,0,0.6
+scale=0.5,0.5,0.5
+tag=Pickup
+script=Source/Pickup.cpp
+mesh.model=
+mesh.color=1,0.8,0.15,1
+boxcollider3d.size=1,1,1
+boxcollider3d.trigger=1
+[/entity]

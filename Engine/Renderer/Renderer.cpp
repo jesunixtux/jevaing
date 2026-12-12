@@ -1,5 +1,7 @@
 #include "Renderer.h"
 
+#include <Jevaing/Runtime.h>
+
 #include <algorithm>
 #include <cctype>
 #include <string>
@@ -58,9 +60,48 @@ namespace Jevaing
                 case '-': return "00000000000000011111000000000000000";
                 case '.': return "00000000000000000000000000011000110";
                 case ':': return "00000011000110000000011000110000000";
+                case '!': return "00100" "00100" "00100" "00100" "00100" "00000" "00100";
+                case '?': return "01110" "10001" "00001" "00010" "00100" "00000" "00100";
+                case '/': return "00001" "00001" "00010" "00100" "01000" "10000" "10000";
+                case '+': return "00000" "00100" "00100" "11111" "00100" "00100" "00000";
+                case ',': return "00000" "00000" "00000" "00000" "01100" "00100" "01000";
+                case '(': return "00010" "00100" "01000" "01000" "01000" "00100" "00010";
+                case ')': return "01000" "00100" "00010" "00010" "00010" "00100" "01000";
+                case '\'': return "00100" "00100" "01000" "00000" "00000" "00000" "00000";
+                case '"': return "01010" "01010" "00000" "00000" "00000" "00000" "00000";
+                case '=': return "00000" "00000" "11111" "00000" "11111" "00000" "00000";
+                case '%': return "11001" "11010" "00010" "00100" "01000" "01011" "10011";
+                case '<': return "00010" "00100" "01000" "10000" "01000" "00100" "00010";
+                case '>': return "01000" "00100" "00010" "00001" "00010" "00100" "01000";
+                case '_': return "00000" "00000" "00000" "00000" "00000" "00000" "11111";
+                case '*': return "00000" "00100" "10101" "01110" "10101" "00100" "00000";
+                case '#': return "01010" "01010" "11111" "01010" "11111" "01010" "01010";
+                case ';': return "00000" "01100" "01100" "00000" "01100" "00100" "01000";
+                case '[': return "01110" "01000" "01000" "01000" "01000" "01000" "01110";
+                case ']': return "01110" "00010" "00010" "00010" "00010" "00010" "01110";
                 default: return "00000000000000000000000000000000000";
             }
         }
+    }
+
+    float MeasureText2D(const std::string& text, float height)
+    {
+        if (text.empty() || height <= 0.0f) return 0.0f;
+        const float pixelX = height / 7.0f / (std::max)(0.1f, Screen::AspectRatio());
+        return pixelX * 6.0f * static_cast<float>(text.size()) - pixelX;
+    }
+
+    void Graphics2D::DrawSpriteQuad(const std::shared_ptr<const Texture2D>& texture,
+        const Vec2 (&corners)[4], const Color& tint, bool, bool)
+    {
+        Vec2 minimum = corners[0];
+        Vec2 maximum = corners[0];
+        for (const Vec2& corner : corners)
+        {
+            minimum = { (std::min)(minimum.X, corner.X), (std::min)(minimum.Y, corner.Y) };
+            maximum = { (std::max)(maximum.X, corner.X), (std::max)(maximum.Y, corner.Y) };
+        }
+        DrawSprite(texture, (minimum + maximum) * 0.5f, maximum - minimum, tint);
     }
 
     void Graphics2D::DrawText2D(const std::string& text, const Vec2& center,
@@ -68,9 +109,12 @@ namespace Jevaing
     {
         if (text.empty() || height <= 0.0f) return;
         const float pixel = height / 7.0f;
-        const float advance = pixel * 6.0f;
-        const float totalWidth = advance * static_cast<float>(text.size()) - pixel;
-        const float startX = center.X - totalWidth * 0.5f + pixel * 0.5f;
+        // -1..1 is stretched to the window, so divide X by the aspect ratio to
+        // keep the 5x7 glyph pixels square.
+        const float pixelX = pixel / (std::max)(0.1f, Screen::AspectRatio());
+        const float advance = pixelX * 6.0f;
+        const float totalWidth = advance * static_cast<float>(text.size()) - pixelX;
+        const float startX = center.X - totalWidth * 0.5f + pixelX * 0.5f;
         const float top = center.Y + height * 0.5f - pixel * 0.5f;
         for (size_t characterIndex = 0; characterIndex < text.size(); ++characterIndex)
         {
@@ -81,9 +125,9 @@ namespace Jevaing
                 {
                     if (glyph[row * 5 + column] != '1') continue;
                     DrawQuad({ startX + advance * static_cast<float>(characterIndex) +
-                        pixel * static_cast<float>(column),
+                        pixelX * static_cast<float>(column),
                         top - pixel * static_cast<float>(row) },
-                        { pixel * 0.86f, pixel * 0.86f }, color);
+                        { pixelX * 0.86f, pixel * 0.86f }, color);
                 }
             }
         }

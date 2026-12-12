@@ -240,6 +240,21 @@ namespace Jevaing::Internal::InputState
         PreviousMousePosition = {};
         CurrentMouseWheelDelta = 0.0f;
     }
+
+    namespace
+    {
+        bool QuitOnEscape = true;
+    }
+
+    void SetQuitOnEscape(bool quit)
+    {
+        QuitOnEscape = quit;
+    }
+
+    bool GetQuitOnEscape()
+    {
+        return QuitOnEscape;
+    }
 }
 
 namespace Jevaing::Input
@@ -364,5 +379,173 @@ namespace Jevaing::Input
         }
 
         return CurrentGamepads[static_cast<std::size_t>(index)];
+    }
+
+    namespace
+    {
+        struct ButtonBindings
+        {
+            std::vector<Key> Keys;
+            std::vector<MouseButton> Mouse;
+            std::vector<GamepadButton> Pad;
+        };
+
+        std::unordered_map<std::string, ButtonBindings>& Buttons()
+        {
+            static std::unordered_map<std::string, ButtonBindings> buttons = []
+            {
+                std::unordered_map<std::string, ButtonBindings> defaults;
+                defaults["Jump"] = { { Key::Space }, {}, { GamepadButton::A } };
+                defaults["Fire1"] = { { Key::LeftControl }, { MouseButton::Left }, { GamepadButton::X } };
+                defaults["Fire2"] = { { Key::LeftAlt }, { MouseButton::Right }, { GamepadButton::B } };
+                defaults["Fire3"] = { { Key::LeftShift }, { MouseButton::Middle }, { GamepadButton::Y } };
+                defaults["Submit"] = { { Key::Enter, Key::Space }, {}, { GamepadButton::A } };
+                defaults["Cancel"] = { { Key::Escape }, {}, { GamepadButton::B } };
+                return defaults;
+            }();
+            return buttons;
+        }
+
+        template <typename KeyPredicate, typename MousePredicate, typename PadPredicate>
+        bool QueryButton(const std::string& name, KeyPredicate keyCheck,
+            MousePredicate mouseCheck, PadPredicate padCheck)
+        {
+            const auto found = Buttons().find(name);
+            if (found == Buttons().end()) return false;
+            for (Key key : found->second.Keys) if (keyCheck(key)) return true;
+            for (MouseButton button : found->second.Mouse) if (mouseCheck(button)) return true;
+            for (GamepadButton button : found->second.Pad) if (padCheck(button)) return true;
+            return false;
+        }
+
+        float RawDigitalAxis(bool negative, bool positive)
+        {
+            return (positive ? 1.0f : 0.0f) - (negative ? 1.0f : 0.0f);
+        }
+
+        float RawHorizontalKeys()
+        {
+            return RawDigitalAxis(
+                IsKeyDown(Key::A) || IsKeyDown(Key::Left) ||
+                    IsGamepadButtonDown(0, GamepadButton::DPadLeft),
+                IsKeyDown(Key::D) || IsKeyDown(Key::Right) ||
+                    IsGamepadButtonDown(0, GamepadButton::DPadRight));
+        }
+
+        float RawVerticalKeys()
+        {
+            return RawDigitalAxis(
+                IsKeyDown(Key::S) || IsKeyDown(Key::Down) ||
+                    IsGamepadButtonDown(0, GamepadButton::DPadDown),
+                IsKeyDown(Key::W) || IsKeyDown(Key::Up) ||
+                    IsGamepadButtonDown(0, GamepadButton::DPadUp));
+        }
+
+        float SmoothedHorizontal = 0.0f;
+        float SmoothedVertical = 0.0f;
+
+        float CombineWithStick(float digital, float stick)
+        {
+            return std::fabs(stick) > std::fabs(digital) ? stick : digital;
+        }
+    }
+
+    float GetAxisRaw(const std::string& axisName)
+    {
+        const GamepadState pad = GetGamepadState(0);
+        if (axisName == "Horizontal")
+        {
+            const float stick = pad.LeftStickX;
+            const float digital = RawHorizontalKeys();
+            return CombineWithStick(digital, std::fabs(stick) > 0.5f ? (stick > 0 ? 1.0f : -1.0f) : 0.0f);
+        }
+        if (axisName == "Vertical")
+        {
+            const float stick = pad.LeftStickY;
+            const float digital = RawVerticalKeys();
+            return CombineWithStick(digital, std::fabs(stick) > 0.5f ? (stick > 0 ? 1.0f : -1.0f) : 0.0f);
+        }
+        if (axisName == "Mouse X") return GetMouseDelta().X;
+        if (axisName == "Mouse Y") return -GetMouseDelta().Y;
+        if (axisName == "Mouse ScrollWheel") return GetMouseWheelDelta();
+        return 0.0f;
+    }
+
+    float GetAxis(const std::string& axisName)
+    {
+        const GamepadState pad = GetGamepadState(0);
+        if (axisName == "Horizontal") return CombineWithStick(SmoothedHorizontal, pad.LeftStickX);
+        if (axisName == "Vertical") return CombineWithStick(SmoothedVertical, pad.LeftStickY);
+        return GetAxisRaw(axisName);
+    }
+
+    void UpdateVirtualAxes(float unscaledDeltaTime)
+    {
+        // Reaches full value in 0.1 s and snaps to zero on direction change.
+        const float step = std::max(0.0f, unscaledDeltaTime) * 10.0f;
+        auto approach = [step](float current, float target)
+        {
+            if (target != 0.0f && current != 0.0f && (target > 0.0f) != (current > 0.0f))
+                current = 0.0f;
+            if (current < target) return std::min(target, current + step);
+            return std::max(target, current - step);
+        };
+        SmoothedHorizontal = approach(SmoothedHorizontal, RawHorizontalKeys());
+        SmoothedVertical = approach(SmoothedVertical, RawVerticalKeys());
+    }
+
+    bool GetButton(const std::string& buttonName)
+    {
+        return QueryButton(buttonName,
+            [](Key key) { return IsKeyDown(key); },
+            [](MouseButton button) { return IsMouseButtonDown(button); },
+            [](GamepadButton button) { return IsGamepadButtonDown(0, button); });
+    }
+
+    bool GetButtonDown(const std::string& buttonName)
+    {
+        return QueryButton(buttonName,
+            [](Key key) { return IsKeyPressed(key); },
+            [](MouseButton button) { return IsMouseButtonPressed(button); },
+            [](GamepadButton button) { return IsGamepadButtonPressed(0, button); });
+    }
+
+    bool GetButtonUp(const std::string& buttonName)
+    {
+        return QueryButton(buttonName,
+            [](Key key) { return IsKeyReleased(key); },
+            [](MouseButton button) { return IsMouseButtonReleased(button); },
+            [](GamepadButton button) { return IsGamepadButtonReleased(0, button); });
+    }
+
+    void BindButton(const std::string& buttonName, Key key)
+    {
+        Buttons()[buttonName].Keys.push_back(key);
+    }
+
+    void BindButton(const std::string& buttonName, MouseButton button)
+    {
+        Buttons()[buttonName].Mouse.push_back(button);
+    }
+
+    void BindButton(const std::string& buttonName, GamepadButton button)
+    {
+        Buttons()[buttonName].Pad.push_back(button);
+    }
+
+    bool AnyKey()
+    {
+        for (bool down : CurrentKeys) if (down) return true;
+        for (bool down : CurrentMouseButtons) if (down) return true;
+        return false;
+    }
+
+    bool AnyKeyDown()
+    {
+        for (std::size_t index = 0; index < KeyCount; ++index)
+            if (IsKeyPressed(static_cast<Key>(index))) return true;
+        for (std::size_t index = 0; index < MouseButtonCount; ++index)
+            if (IsMouseButtonPressed(static_cast<MouseButton>(index))) return true;
+        return false;
     }
 }

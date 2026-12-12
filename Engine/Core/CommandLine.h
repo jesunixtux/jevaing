@@ -51,6 +51,10 @@ namespace Jevaing::Internal
         bool ProjectTemplateTest = false;
         bool EditorSceneRoundTripTest = false;
         bool PlayModeRestoreTest = false;
+        bool ComponentValidationTest = false;
+        bool ComponentRoundTripTest = false;
+        bool GameplayApiTest = false;
+        bool BuildCancelTest = false;
         bool WindowsBuildTest = false;
         bool XboxBuildEnvironmentTest = false;
         bool RuntimeTest = false;

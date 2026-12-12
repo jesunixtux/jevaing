@@ -54,6 +54,8 @@ namespace Jevaing
         float LinearDamping = 0.0f;
         float AngularDamping = 0.0f;
         bool Enabled = true;
+        // Unity's "Freeze Rotation Z": collisions never spin the body.
+        bool FixedRotation = false;
     };
 
     struct BoxCollider2DComponent

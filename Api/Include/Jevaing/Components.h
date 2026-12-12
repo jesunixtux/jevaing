@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Assets.h"
 #include "Physics.h"
@@ -35,6 +37,9 @@ namespace Jevaing
         Vec2 Size = { 0.25f, 0.25f };
         Color Tint = { 1.0f, 1.0f, 1.0f, 1.0f };
         int Layer = 0;
+        // Mirror the image (SpriteRenderer.flipX / flipY).
+        bool FlipX = false;
+        bool FlipY = false;
     };
 
     enum class CanvasRenderMode
@@ -85,5 +90,52 @@ namespace Jevaing
         Color NormalColor = { 0.22f, 0.45f, 0.75f, 1.0f };
         Color HighlightedColor = { 0.30f, 0.58f, 0.92f, 1.0f };
         Color PressedColor = { 0.15f, 0.32f, 0.56f, 1.0f };
+        // Runtime state, not serialized. Updated by Scene::Update from the mouse.
+        bool Hovered = false;
+        bool Pressed = false;
+    };
+
+    // Orthographic 2D camera. When a scene has one, SpriteRenderer2D positions
+    // and sizes are in world units: the camera shows OrthographicSize units from
+    // its centre to the top edge (Unity's Camera.orthographicSize).
+    struct Camera2DComponent
+    {
+        float OrthographicSize = 5.0f;
+        Color Background = { 0.19f, 0.30f, 0.47f, 1.0f };
+        bool ClearBackground = true;
+        bool Primary = true;
+    };
+
+    // Directional light. Its direction is the entity's forward (+Z) vector.
+    struct LightComponent
+    {
+        ::Jevaing::Color Color = { 1.0f, 0.96f, 0.88f, 1.0f };
+        float Intensity = 1.0f;
+    };
+
+    // Plays an audio clip (.wav or .ogg under Assets). Volume is 0..1.
+    struct AudioSourceComponent
+    {
+        std::string ClipPath;
+        float Volume = 1.0f;
+        bool Loop = false;
+        bool PlayOnAwake = true;
+        // Runtime state: handle returned by Audio::Play (0 when not playing)
+        // and whether PlayOnAwake has been processed.
+        std::uint32_t Handle = 0;
+        bool Started = false;
+    };
+
+    // Flip-book animation for SpriteRenderer2D. Each frame is an image file.
+    struct SpriteAnimatorComponent
+    {
+        std::vector<std::string> FramePaths;
+        std::vector<std::shared_ptr<const Texture2D>> Frames;
+        float FramesPerSecond = 8.0f;
+        bool Loop = true;
+        bool Playing = true;
+        // Runtime state.
+        float Time = 0.0f;
+        int CurrentFrame = 0;
     };
 }

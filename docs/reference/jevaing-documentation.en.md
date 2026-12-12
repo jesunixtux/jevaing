@@ -31,7 +31,7 @@ Jevaing/
 |-- geometry/            Local sample assets.
 |-- Library/             Runtime library area.
 |-- Documentation/       Existing documentation area.
-|-- documents/           Bilingual user-facing documentation generated for 0.0.14.
+|-- docs/                Bilingual documentation (docs/en, docs/es, docs/reference).
 |-- CMakeLists.txt       Root CMake build.
 |-- README.md            Main project overview.
 |-- THIRD_PARTY.md       Third-party dependency notes.

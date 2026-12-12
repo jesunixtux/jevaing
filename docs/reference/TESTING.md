@@ -1,3 +1,30 @@
+# Test status / Estado de pruebas — 2026-12-10
+
+Beta-stability pass (editor Play/Simulate, Inspector physics, Project browser). Built locally with MSVC (Visual Studio 2022 generator, `build-codex`) in **Debug and Release**: `JevaingEngine`, `JevaingSandbox`, `JevaingEditor`, all without warnings at `/W4`.
+
+Sandbox checks passed in both configurations: `--self-test`, `--scene-serialization-test`, `--hierarchy-test`, `--editor-scene-roundtrip-test`, `--playmode-restore-test`, `--component-validation-test` (new), `--component-roundtrip-test` (new: every physics 2D/3D, Canvas, RectTransform, Image, Text, Button field, attached scripts and skybox colors), `--build-cancel-test` (new: hidden captured child output, cancel of a process tree in under 10 s, pre-canceled build, error-line detection), `--project-template-test`, `--physics-info`, `--physics-fixed-step-test`, the 2D and 3D physics tests (box, circle, sphere, stack, trigger, raycast), `--physics-scene-serialization-test`, `--physics-destroy-test`, `--physics-hierarchy-test`, `--asset-cache-test`, `--asset-error-test`, `--xbox-build-environment-test` and `--scene-test --renderer directx --frames 30`.
+
+`--windows-build-test` (Debug) passed in 182 s: a fresh template project with extra sources in `Source/Gameplay/Helper.c` and `Assets/Scripts/Rotator.cpp` (which calls the C helper, so linking fails if either is skipped) configured, compiled, exported and ran its two-frame smoke test; the export contained no `.jevaing-build`, `.jevaing-play` or `.old-` files. Release `--windows-build-test` was not run in this pass.
+
+New editor smoke modes drive the real UI code paths without simulated clicks (the window opens without taking focus and ignores real mouse/keyboard input):
+
+| Command | Result |
+| --- | --- |
+| `JevaingEditor --project <p> --smoke-simulate` | PASS Debug; PASS 10/10 Release. A dynamic body falls, Pause freezes it, Step (1/60 s) advances it, Stop restores the edit scene. |
+| `JevaingEditor --project <p> --smoke-play-cancel` | PASS: canceled during configure in 16 ms. |
+| `... --smoke-play-cancel --smoke-cancel-after 20` | PASS: canceled during *Compiling C/C++* in 66 ms; no `cl`/`link`/`lib` processes left. |
+| `JevaingEditor --project <p> --smoke-play` | PASS twice: background compile (36 s warm cache; 114 s after deleting the engine objects), game launched, window embedded in the Game panel, Stop closed the game and returned to EDIT, `.jevaing-play/<pid>` removed on exit, nothing written to `Builds/`. |
+
+The test project was a copy of a template-generated project in a temporary folder. Manual visual checks: mode label/tint, Physics checks text in Inspector, collider wireframes in Scene, letterboxed Game preview with skybox, window close with no unsaved changes.
+
+Found and fixed during testing: an intermittent exit hang (destroying a `std::async` future blocks until a Play build finishes; Play builds now run on a detached thread and the editor never waits on them at exit), and stray real input in smoke runs starting Play.
+
+Known pre-existing failure: `JevaingSandbox --scene-test --renderer null --frames 2` exits with "Graphics tests require a GPU-backed renderer" (unchanged code in `Application.cpp`), so that CI step fails as written; the DirectX variant passes.
+
+Not verified in this pass: GitHub Actions remote run, a clean Windows PC, Project-browser rename/duplicate/delete and drag-and-drop by hand (logic is exercised only through code review), Linux/macOS.
+
+---
+
 # Test status / Estado de pruebas — 2026-11-26
 
 The scene roundtrip check now also validates attached script save/load and registered callback execution. The Project-to-Hierarchy drag and a compiled game build remain manual end-to-end checks.

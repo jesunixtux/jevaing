@@ -27,7 +27,7 @@ Jevaing/
 |-- geometry/            Assets locales de ejemplo.
 |-- Library/             Area de libreria runtime.
 |-- Documentation/       Area de documentacion existente.
-|-- documents/           Documentacion bilingue generada para 0.0.14.
+|-- docs/                Documentacion bilingue (docs/en, docs/es, docs/reference).
 |-- CMakeLists.txt       Build raiz de CMake.
 |-- README.md            Resumen principal del proyecto.
 |-- THIRD_PARTY.md       Notas de dependencias de terceros.

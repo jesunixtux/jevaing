@@ -1,0 +1,4 @@
+name=CoinRush2D
+startupScene=Scenes/menu.scene
+assetRoot=Assets
+sceneRoot=Scenes

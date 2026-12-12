@@ -215,6 +215,22 @@ namespace Jevaing::Internal
             {
                 options.PlayModeRestoreTest = true;
             }
+            else if (argument == "--component-validation-test")
+            {
+                options.ComponentValidationTest = true;
+            }
+            else if (argument == "--component-roundtrip-test")
+            {
+                options.ComponentRoundTripTest = true;
+            }
+            else if (argument == "--gameplay-api-test")
+            {
+                options.GameplayApiTest = true;
+            }
+            else if (argument == "--build-cancel-test")
+            {
+                options.BuildCancelTest = true;
+            }
             else if (argument == "--windows-build-test")
             {
                 options.WindowsBuildTest = true;
@@ -341,6 +357,10 @@ namespace Jevaing::Internal
             << "  --project-template-test    Create and validate a temporary project template.\n"
             << "  --editor-scene-roundtrip-test Validate editor Scene save/load behavior.\n"
             << "  --playmode-restore-test    Validate Play/Stop restores edit transforms.\n"
+            << "  --component-validation-test Validate Inspector physics/script checks.\n"
+            << "  --component-roundtrip-test Save/load every physics and UI component field.\n"
+            << "  --gameplay-api-test        Validate Behaviours, Instantiate, prefabs, PlayerPrefs and audio decoding.\n"
+            << "  --build-cancel-test        Validate hidden, captured and cancellable build processes.\n"
             << "  --windows-build-test       Build a temporary project if CMake/toolchain is available.\n"
             << "  --xbox-build-environment-test Report Xbox SDK/GDK prerequisites only.\n"
             << "  --runtime-test             Run client callbacks for a fixed smoke test.\n"

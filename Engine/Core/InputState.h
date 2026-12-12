@@ -10,4 +10,8 @@ namespace Jevaing::Internal::InputState
     void SetMousePosition(float x, float y);
     void AddMouseWheelDelta(float delta);
     void Reset();
+
+    // When true (the legacy default) the platform window closes on Escape.
+    void SetQuitOnEscape(bool quit);
+    bool GetQuitOnEscape();
 }

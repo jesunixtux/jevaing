@@ -1,0 +1,24 @@
+scene=Coin
+skybox.enabled=0
+
+# Spinning coin: a static trigger collider + 4-frame sprite animation.
+[entity]
+id=1
+name=Coin
+parent=0
+position=0,0,0
+rotation=0,0,0
+scale=1,1,1
+tag=Coin
+script=Source/Coin.cpp
+sprite.texture=Sprites/coin_0.png
+sprite.size=0.8,0.8
+sprite.tint=1,1,1,1
+sprite.layer=1
+animator.frames=Sprites/coin_0.png;Sprites/coin_1.png;Sprites/coin_2.png;Sprites/coin_3.png
+animator.fps=10
+animator.loop=1
+animator.playing=1
+boxcollider2d.size=0.8,0.8
+boxcollider2d.trigger=1
+[/entity]

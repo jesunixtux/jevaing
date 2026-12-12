@@ -12,6 +12,9 @@ namespace Jevaing
         std::string Title = "Jevaing";
         int Width = 1280;
         int Height = 720;
+        // Close the window when Escape is pressed. Unity games do not do this;
+        // RunProject sets it to false so Escape can be used for pause menus.
+        bool QuitOnEscape = true;
     };
 
     class Game

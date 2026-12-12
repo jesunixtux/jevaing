@@ -105,6 +105,7 @@ namespace Jevaing
             float GravityScale = 1.0f;
             float LinearDamping = 0.0f;
             float AngularDamping = 0.0f;
+            bool FixedRotation = false;
             bool HasBox = false;
             bool HasCircle = false;
             BoxCollider2DComponent Box;
@@ -267,6 +268,7 @@ namespace Jevaing
             bodyDef.linearDamping = record.LinearDamping;
             bodyDef.angularDamping = record.AngularDamping;
             bodyDef.isEnabled = record.Enabled;
+            bodyDef.fixedRotation = record.FixedRotation;
 
             record.BodyId = b2CreateBody(WorldId, &bodyDef);
 
@@ -344,6 +346,8 @@ namespace Jevaing
             b2Body_SetLinearDamping(record.BodyId, record.LinearDamping);
             b2Body_SetAngularDamping(record.BodyId, record.AngularDamping);
             b2Body_SetGravityScale(record.BodyId, record.GravityScale);
+            if (b2Body_IsFixedRotation(record.BodyId) != record.FixedRotation)
+                b2Body_SetFixedRotation(record.BodyId, record.FixedRotation);
 
             const bool enabled = b2Body_IsEnabled(record.BodyId);
 
@@ -555,6 +559,7 @@ namespace Jevaing
             record.GravityScale = rigidBody ? rigidBody->GravityScale : 0.0f;
             record.LinearDamping = rigidBody ? rigidBody->LinearDamping : 0.0f;
             record.AngularDamping = rigidBody ? rigidBody->AngularDamping : 0.0f;
+            record.FixedRotation = rigidBody && rigidBody->FixedRotation;
             record.HasBox = boxCollider != nullptr;
             record.HasCircle = circleCollider != nullptr;
 
@@ -582,6 +587,7 @@ namespace Jevaing
         record.GravityScale = rigidBody ? rigidBody->GravityScale : 0.0f;
         record.LinearDamping = rigidBody ? rigidBody->LinearDamping : 0.0f;
         record.AngularDamping = rigidBody ? rigidBody->AngularDamping : 0.0f;
+        record.FixedRotation = rigidBody && rigidBody->FixedRotation;
 
         if (record.Type != BodyType::Dynamic)
         {

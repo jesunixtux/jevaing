@@ -1,14 +1,12 @@
 # Jevaing
 
-Jevaing is an experimental open-source graphics and game engine written in C++17 and built with CMake.
+Jevaing is an experimental open-source graphics and game engine written in C++17 and built with CMake, with a Unity-style workflow: scenes made of GameObjects, components, `Behaviour` scripts (`Start`/`Update`/`OnCollisionEnter`/...), prefabs, 2D/3D physics, audio and a UI system, driven from an editor with Play/Build.
 
-The C11 ABI is experimental; it includes scenes, entities, basic box physics, texture loading and sprite drawing. Windows desktop is the only graphical platform currently implemented. Optional native modules and content-only mod mounts are experimental. The editor's Play Mode simulates a copy of the scene; it does not run the project's compiled game code. Lua, audio, native mod execution, prefabs and encrypted project recovery are pending.
+Windows desktop is the only graphical platform currently implemented; the editor's Play Mode compiles and runs the project's real compiled game code. macOS/Linux build the engine core headlessly. Lua, native mod execution and encrypted project recovery remain pending; see [docs/en/17-limitations.md](docs/en/17-limitations.md) / [docs/es/17-limitaciones.md](docs/es/17-limitaciones.md) for the full list.
 
-See [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [build guide](documents/BUILD.md), [C API](documents/C-API.md), [editor](documents/EDITOR.md) and [test status](documents/TESTING.md) for the current implementation and limits.
+**Start here:** [docs/README.md](docs/README.md) — full engine documentation and tutorials in English and Spanish. See also [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [reference docs](docs/reference/) (build guide, C API, modding, test status).
 
-Para crear código y arrastrarlo a un objeto de Hierarchy, sigue el [tutorial de scripts](documents/TUTORIAL-SCRIPTS.es.md). Los scripts C++ se ejecutan en el juego compilado; al cambiar su código hay que volver a compilar.
-
-Try the playable 2D sample in [SkyDodge2D](Samples/SkyDodge2D/README.md). Its Windows Release ZIP is generated locally at `Samples/SkyDodge2D/Builds/SkyDodge2D-Windows-x64-Release.zip`; the portable build needs no Jevaing or Visual C++ Redistributable installation on the target PC. The first procedural 3D skybox is described in [SKYBOX.md](documents/SKYBOX.md).
+Try the playable samples [CoinRush2D](Samples/CoinRush2D/README.md) (2D) and [Roller3D](Samples/Roller3D/README.md) (3D), or the earlier [SkyDodge2D](Samples/SkyDodge2D/README.md). SkyDodge2D's Windows Release ZIP is generated locally at `Samples/SkyDodge2D/Builds/SkyDodge2D-Windows-x64-Release.zip`; the portable build needs no Jevaing or Visual C++ Redistributable installation on the target PC. The procedural 3D skybox is described in [SKYBOX.md](docs/reference/SKYBOX.md).
 
 > **Current version:** `0.0.14`
 >
@@ -79,18 +77,22 @@ New projects contain:
 MyGame/
 |-- jevaing.project
 |-- Assets/
-|   |-- Models/
-|   `-- Textures/
+|   |-- Audio/ Models/ Prefabs/ Sprites/ Textures/
 |-- Scenes/
 |   `-- main.scene
 |-- Source/
-|   |-- Game.cpp
+|   |-- Game.cpp              (main(): calls Jevaing::RunProject)
+|   |-- PlayerController.cpp  (an example Behaviour script)
 |   |-- GameCode.c
 |   `-- GameCode.h
 `-- CMakeLists.txt
 ```
 
-The generated `CMakeLists.txt` is portable and expects `JEVAING_ENGINE_ROOT` at configure/build time. It does not store personal absolute paths. It compiles `Source/*.cpp` and `Source/*.c`, so projects can mix C++ gameplay entry code with C helper modules.
+Gameplay is written as `Behaviour` scripts (Unity's `MonoBehaviour`), attached to
+entities in the editor; see [docs/README.md](docs/README.md). The generated
+`CMakeLists.txt` is portable and expects `JEVAING_ENGINE_ROOT` at configure/build
+time. It does not store personal absolute paths. It compiles `Source/*.cpp` and
+`Source/*.c`, so projects can mix C++ gameplay code with C helper modules.
 
 ## Build Targets
 
@@ -307,13 +309,16 @@ Until step 4 is confirmed by the user, Xbox remains **PENDING HARDWARE VALIDATIO
 
 ## Current Limitations
 
-- Scene View uses an editor preview renderer, not yet the final embedded runtime render target.
+- Scene/Game views in edit mode use an editor preview renderer; Play uses the real DirectX 11 renderer.
 - Transform and orientation gizmos are available; local/global coordinates, multi-selection and vertex snapping remain pending.
-- No prefab system, scripting, animation editor or full material editor.
+- Behaviour scripts have no serialized/Inspector-editable fields; prefabs are created from code or by hand, with no visual prefab editing mode; no animation editor or full material editor.
+- No Undo/Redo and no hot reload: changing a script requires Play to recompile.
 - Xbox Dev Mode/UWP packaging is environment-gated and not hardware-verified.
 - Xbox GDK targets are detection/preparation only.
 - Dynamic physics bodies under parent entities remain rejected.
 - macOS/Linux core builds are supported headlessly; native Metal/Vulkan rendering and the graphical editor remain pending.
+
+See [docs/en/17-limitations.md](docs/en/17-limitations.md) for the full list.
 
 ## License
 

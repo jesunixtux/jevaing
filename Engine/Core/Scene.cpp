@@ -1,4 +1,8 @@
 #include <Jevaing/Scene.h>
+#include <Jevaing/Audio.h>
+#include <Jevaing/Behaviour.h>
+#include <Jevaing/Input.h>
+#include <Jevaing/Runtime.h>
 #include <Jevaing/Script.h>
 
 #include <algorithm>
@@ -15,6 +19,7 @@
 
 #include "Logger.h"
 #include "AtomicFile.h"
+#include "BehaviourRuntime.h"
 
 namespace Jevaing
 {
@@ -378,24 +383,6 @@ namespace Jevaing
                 path;
         }
 
-        Vec3 TransformPoint(const Mat4& matrix, const Vec3& point)
-        {
-            return {
-                point.X * matrix.M[0][0] +
-                    point.Y * matrix.M[1][0] +
-                    point.Z * matrix.M[2][0] +
-                    matrix.M[3][0],
-                point.X * matrix.M[0][1] +
-                    point.Y * matrix.M[1][1] +
-                    point.Z * matrix.M[2][1] +
-                    matrix.M[3][1],
-                point.X * matrix.M[0][2] +
-                    point.Y * matrix.M[1][2] +
-                    point.Z * matrix.M[2][2] +
-                    matrix.M[3][2]
-            };
-        }
-
         std::string Vec2ToString(const Vec2& value)
         {
             return std::to_string(value.X) + "," + std::to_string(value.Y);
@@ -660,14 +647,45 @@ namespace Jevaing
             OnStart();
         }
 
+        const float frameDelta = static_cast<float>(deltaTime);
+        BehaviourRuntime& behaviours = GetBehaviourRuntime();
+        behaviours.Sync(*this);
+
+        // AudioSource.playOnAwake
+        for (SceneEntity& entity : m_entities)
+        {
+            if (!entity.AudioSource || entity.AudioSource->Started || !IsActiveInHierarchy(entity.Id))
+                continue;
+            entity.AudioSource->Started = true;
+            if (entity.AudioSource->PlayOnAwake && !entity.AudioSource->ClipPath.empty())
+                entity.AudioSource->Handle = Audio::Play(ResolveAssetPath(entity.AudioSource->ClipPath),
+                    entity.AudioSource->Volume, entity.AudioSource->Loop);
+        }
+
+        UpdateUIButtons();
+
+        // Legacy function scripts registered with RegisterScript.
         std::vector<std::pair<EntityId, std::string>> calls;
         for (const SceneEntity& entity : m_entities)
-            for (const std::string& script : entity.Scripts)
-                calls.emplace_back(entity.Id, script);
+            if (IsActiveInHierarchy(entity.Id))
+                for (const std::string& script : entity.Scripts)
+                    calls.emplace_back(entity.Id, script);
         for (const auto& [id, path] : calls)
             if (FindEntity(id))
                 if (const ScriptUpdate update = FindScript(path))
                     update(*this, id, deltaTime);
+
+        behaviours.Update(*this, frameDelta);
+        behaviours.UpdateTimers(frameDelta);
+        UpdateAnimators(frameDelta);
+
+        auto finishFrame = [&]()
+        {
+            behaviours.Sync(*this);
+            behaviours.LateUpdate(*this, frameDelta);
+            ProcessPendingDestroys(frameDelta);
+            behaviours.Compact();
+        };
 
         bool hasPhysicsComponents =
             m_physics2D.GetBodyCount() > 0 ||
@@ -684,34 +702,148 @@ namespace Jevaing
                 entity.CapsuleCollider3D;
         }
 
+        const double fixedDeltaTime =
+            m_physicsSettings.FixedDeltaTime > 0.0
+                ? m_physicsSettings.FixedDeltaTime
+                : 1.0 / 60.0;
+
         if (!hasPhysicsComponents)
         {
+            // FixedUpdate still runs at the fixed rate without physics bodies.
+            m_physicsAccumulator += deltaTime;
+            while (m_physicsAccumulator >= fixedDeltaTime)
+            {
+                behaviours.FixedUpdate(*this, static_cast<float>(fixedDeltaTime));
+                m_physicsAccumulator -= fixedDeltaTime;
+            }
+            finishFrame();
             return;
         }
 
         EnsurePhysicsInitialized();
         SyncSceneToPhysics();
 
-        const double fixedDeltaTime =
-            m_physicsSettings.FixedDeltaTime > 0.0
-                ? m_physicsSettings.FixedDeltaTime
-                : 1.0 / 60.0;
-
         m_physicsAccumulator += deltaTime;
         bool stepped = false;
 
         while (m_physicsAccumulator >= fixedDeltaTime)
         {
+            behaviours.FixedUpdate(*this, static_cast<float>(fixedDeltaTime));
+            // FixedUpdate may move kinematic bodies or create/destroy entities.
+            SyncSceneToPhysics();
             m_physics2D.Step(fixedDeltaTime);
             m_physics3D.Step(fixedDeltaTime);
             m_physicsAccumulator -= fixedDeltaTime;
             stepped = true;
+            SyncPhysicsToScene();
+            behaviours.DispatchPhysics2D(*this, m_physics2D.GetCollisionEvents(),
+                m_physics2D.GetTriggerEvents());
+            behaviours.DispatchPhysics3D(*this, m_physics3D.GetCollisionEvents(),
+                m_physics3D.GetTriggerEvents());
         }
 
         if (stepped)
         {
             SyncPhysicsToScene();
         }
+
+        finishFrame();
+    }
+
+    namespace
+    {
+        // Screen-space rectangle of a UI element in -1..1 coordinates.
+        struct UIRect
+        {
+            Vec2 Center;
+            Vec2 Size;
+        };
+
+        UIRect ComputeUIRect(const RectTransformComponent& rect, const CanvasComponent& canvas)
+        {
+            const Vec2 resolution = {
+                std::max(1.0f, canvas.ReferenceResolution.X),
+                std::max(1.0f, canvas.ReferenceResolution.Y)
+            };
+            const Vec2 anchorCenter = {
+                (rect.AnchorMin.X + rect.AnchorMax.X) * 0.5f,
+                (rect.AnchorMin.Y + rect.AnchorMax.Y) * 0.5f
+            };
+            const Vec2 sizePixels = {
+                rect.SizeDelta.X + (rect.AnchorMax.X - rect.AnchorMin.X) * resolution.X,
+                rect.SizeDelta.Y + (rect.AnchorMax.Y - rect.AnchorMin.Y) * resolution.Y
+            };
+            UIRect result;
+            result.Size = {
+                std::fabs(sizePixels.X) * 2.0f / resolution.X,
+                std::fabs(sizePixels.Y) * 2.0f / resolution.Y
+            };
+            // The pivot moves the rectangle around its anchored position.
+            result.Center = {
+                (anchorCenter.X - 0.5f) * 2.0f + rect.AnchoredPosition.X * 2.0f / resolution.X +
+                    (0.5f - rect.Pivot.X) * result.Size.X,
+                (anchorCenter.Y - 0.5f) * 2.0f + rect.AnchoredPosition.Y * 2.0f / resolution.Y +
+                    (0.5f - rect.Pivot.Y) * result.Size.Y
+            };
+            return result;
+        }
+
+        Color Multiply(const Color& a, const Color& b)
+        {
+            return { a.R * b.R, a.G * b.G, a.B * b.B, a.A * b.A };
+        }
+
+        const CanvasComponent* OwningCanvas(const Scene& scene, const SceneEntity& element)
+        {
+            const SceneEntity* current = &element;
+            for (std::size_t depth = 0; current && depth <= scene.GetEntities().size(); ++depth)
+            {
+                if (current->Canvas) return &*current->Canvas;
+                current = current->Parent == InvalidEntityId ? nullptr : scene.FindEntity(current->Parent);
+            }
+            return nullptr;
+        }
+    }
+
+    const SceneEntity* Scene::FindPrimaryCamera2D() const
+    {
+        const SceneEntity* found = nullptr;
+        for (const SceneEntity& entity : m_entities)
+        {
+            if (!entity.Camera2D || !IsActiveInHierarchy(entity.Id)) continue;
+            if (!found) found = &entity;
+            if (entity.Camera2D->Primary) return &entity;
+        }
+        return found;
+    }
+
+    Vec2 Scene::ScreenToWorld2D(const Vec2& screenPixels) const
+    {
+        const float width = static_cast<float>(std::max(1, Screen::Width()));
+        const float height = static_cast<float>(std::max(1, Screen::Height()));
+        const Vec2 ndc = { screenPixels.X / width * 2.0f - 1.0f, 1.0f - screenPixels.Y / height * 2.0f };
+        const SceneEntity* camera = FindPrimaryCamera2D();
+        if (!camera) return ndc;
+        const Transform view = GetWorldTransform(camera->Id);
+        const float halfHeight = std::max(0.0001f, camera->Camera2D->OrthographicSize);
+        const float halfWidth = halfHeight * Screen::AspectRatio();
+        return { view.Position.X + ndc.X * halfWidth, view.Position.Y + ndc.Y * halfHeight };
+    }
+
+    Vec2 Scene::WorldToScreen2D(const Vec2& worldPosition) const
+    {
+        const float width = static_cast<float>(std::max(1, Screen::Width()));
+        const float height = static_cast<float>(std::max(1, Screen::Height()));
+        Vec2 ndc = worldPosition;
+        if (const SceneEntity* camera = FindPrimaryCamera2D())
+        {
+            const Transform view = GetWorldTransform(camera->Id);
+            const float halfHeight = std::max(0.0001f, camera->Camera2D->OrthographicSize);
+            const float halfWidth = halfHeight * Screen::AspectRatio();
+            ndc = { (worldPosition.X - view.Position.X) / halfWidth,
+                (worldPosition.Y - view.Position.Y) / halfHeight };
+        }
+        return { (ndc.X + 1.0f) * 0.5f * width, (1.0f - ndc.Y) * 0.5f * height };
     }
 
     void Scene::Render(Graphics2D& graphics)
@@ -721,6 +853,7 @@ namespace Jevaing
 
         for (const SceneEntity& entity : m_entities)
         {
+            if (!IsActiveInHierarchy(entity.Id)) continue;
             if (entity.SpriteRenderer2D)
             {
                 sprites.push_back(&entity);
@@ -729,7 +862,7 @@ namespace Jevaing
                 uiElements.push_back(&entity);
         }
 
-        std::sort(
+        std::stable_sort(
             sprites.begin(),
             sprites.end(),
             [](const SceneEntity* left, const SceneEntity* right)
@@ -738,68 +871,164 @@ namespace Jevaing
             }
         );
 
+        // With a Camera2D, sprites live in world units; without one they use the
+        // legacy -1..1 screen coordinates.
+        const SceneEntity* camera = FindPrimaryCamera2D();
+        Vec2 cameraPosition = {};
+        Vec2 halfExtents = { 1.0f, 1.0f };
+        if (camera)
+        {
+            const Transform view = GetWorldTransform(camera->Id);
+            cameraPosition = { view.Position.X, view.Position.Y };
+            halfExtents.Y = std::max(0.0001f, camera->Camera2D->OrthographicSize);
+            halfExtents.X = halfExtents.Y * Screen::AspectRatio();
+            if (camera->Camera2D->ClearBackground) graphics.Clear(camera->Camera2D->Background);
+        }
+
         for (const SceneEntity* entity : sprites)
         {
             const SpriteRenderer2DComponent& sprite = *entity->SpriteRenderer2D;
             const Transform world = GetWorldTransform(entity->Id);
-            graphics.DrawSprite(
-                sprite.Texture,
-                { world.Position.X, world.Position.Y },
-                sprite.Size,
-                sprite.Tint
-            );
+            if (!camera)
+            {
+                graphics.DrawSprite(sprite.Texture, { world.Position.X, world.Position.Y },
+                    sprite.Size, sprite.Tint);
+                continue;
+            }
+            const Vec2 center = {
+                (world.Position.X - cameraPosition.X) / halfExtents.X,
+                (world.Position.Y - cameraPosition.Y) / halfExtents.Y
+            };
+            const Vec2 worldSize = { sprite.Size.X * world.Scale.X, sprite.Size.Y * world.Scale.Y };
+            const Vec2 size = { worldSize.X / halfExtents.X, worldSize.Y / halfExtents.Y };
+            const float reach = std::max(std::fabs(size.X), std::fabs(size.Y));
+            if (std::fabs(center.X) - reach > 1.0f || std::fabs(center.Y) - reach > 1.0f)
+                continue;
+            const float angle = world.Rotation.Z;
+            if (std::fabs(angle) < 0.0001f && !sprite.FlipX && !sprite.FlipY)
+            {
+                graphics.DrawSprite(sprite.Texture, center, size, sprite.Tint);
+                continue;
+            }
+            // Rotate in world units, then project, so non-square windows do not skew.
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+            const Vec2 half = { worldSize.X * 0.5f, worldSize.Y * 0.5f };
+            const Vec2 local[4] = { { -half.X, half.Y }, { half.X, half.Y },
+                { half.X, -half.Y }, { -half.X, -half.Y } };
+            Vec2 corners[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                const Vec2 rotated = { local[i].X * cosine - local[i].Y * sine,
+                    local[i].X * sine + local[i].Y * cosine };
+                corners[i] = { center.X + rotated.X / halfExtents.X, center.Y + rotated.Y / halfExtents.Y };
+            }
+            graphics.DrawSpriteQuad(sprite.Texture, corners, sprite.Tint, sprite.FlipX, sprite.FlipY);
         }
 
-        auto owningCanvas = [&](const SceneEntity& element) -> const CanvasComponent*
-        {
-            const SceneEntity* current = &element;
-            for (size_t depth = 0; current && depth <= m_entities.size(); ++depth)
-            {
-                if (current->Canvas) return &*current->Canvas;
-                current = current->Parent == InvalidEntityId
-                    ? nullptr : FindEntity(current->Parent);
-            }
-            return nullptr;
-        };
         std::stable_sort(uiElements.begin(), uiElements.end(),
             [&](const SceneEntity* left, const SceneEntity* right)
             {
-                const CanvasComponent* a = owningCanvas(*left);
-                const CanvasComponent* b = owningCanvas(*right);
+                const CanvasComponent* a = OwningCanvas(*this, *left);
+                const CanvasComponent* b = OwningCanvas(*this, *right);
                 return (a ? a->SortingOrder : 0) < (b ? b->SortingOrder : 0);
             });
         for (const SceneEntity* entity : uiElements)
         {
-            const CanvasComponent* canvas = owningCanvas(*entity);
+            const CanvasComponent* canvas = OwningCanvas(*this, *entity);
             if (!canvas || canvas->RenderMode == CanvasRenderMode::WorldSpace) continue;
-            const RectTransformComponent& rect = *entity->RectTransform;
+            const UIRect rect = ComputeUIRect(*entity->RectTransform, *canvas);
             const Vec2 resolution = {
                 std::max(1.0f, canvas->ReferenceResolution.X),
                 std::max(1.0f, canvas->ReferenceResolution.Y)
             };
-            const Vec2 anchorCenter = {
-                (rect.AnchorMin.X + rect.AnchorMax.X) * 0.5f,
-                (rect.AnchorMin.Y + rect.AnchorMax.Y) * 0.5f
-            };
-            const Vec2 center = {
-                (anchorCenter.X - 0.5f) * 2.0f + rect.AnchoredPosition.X * 2.0f / resolution.X,
-                (anchorCenter.Y - 0.5f) * 2.0f + rect.AnchoredPosition.Y * 2.0f / resolution.Y
-            };
-            const Vec2 sizePixels = {
-                rect.SizeDelta.X + (rect.AnchorMax.X - rect.AnchorMin.X) * resolution.X,
-                rect.SizeDelta.Y + (rect.AnchorMax.Y - rect.AnchorMin.Y) * resolution.Y
-            };
-            const Vec2 size = {
-                std::fabs(sizePixels.X) * 2.0f / resolution.X,
-                std::fabs(sizePixels.Y) * 2.0f / resolution.Y
-            };
             if (entity->UIImage)
-                graphics.DrawSprite(entity->UIImage->Texture, center, size,
-                    entity->UIImage->Color);
+            {
+                Color color = entity->UIImage->Color;
+                if (entity->UIButton)
+                {
+                    const UIButtonComponent& button = *entity->UIButton;
+                    Color state = button.NormalColor;
+                    if (!button.Interactable) state.A *= 0.5f;
+                    else if (button.Pressed) state = button.PressedColor;
+                    else if (button.Hovered) state = button.HighlightedColor;
+                    color = Multiply(color, state);
+                }
+                graphics.DrawSprite(entity->UIImage->Texture, rect.Center, rect.Size, color);
+            }
             if (entity->UIText)
-                graphics.DrawText2D(entity->UIText->Text, center,
+                graphics.DrawText2D(entity->UIText->Text, rect.Center,
                     entity->UIText->FontSize * 2.0f / resolution.Y,
                     entity->UIText->Color);
+        }
+    }
+
+    void Scene::RenderGUI(Graphics2D& graphics)
+    {
+        GetBehaviourRuntime().GUI(*this, graphics);
+    }
+
+    void Scene::UpdateUIButtons()
+    {
+        const int width = Screen::Width();
+        const int height = Screen::Height();
+        if (width <= 0 || height <= 0) return;
+        const Vec2 mouse = Input::GetMousePosition();
+        const Vec2 ndc = {
+            mouse.X / static_cast<float>(width) * 2.0f - 1.0f,
+            1.0f - mouse.Y / static_cast<float>(height) * 2.0f
+        };
+        const bool pressed = Input::IsMouseButtonPressed(MouseButton::Left);
+        const bool released = Input::IsMouseButtonReleased(MouseButton::Left);
+        std::vector<EntityId> clicked;
+        for (SceneEntity& entity : m_entities)
+        {
+            if (!entity.UIButton || !entity.RectTransform) continue;
+            UIButtonComponent& button = *entity.UIButton;
+            const CanvasComponent* canvas = OwningCanvas(*this, entity);
+            if (!canvas || canvas->RenderMode == CanvasRenderMode::WorldSpace ||
+                !IsActiveInHierarchy(entity.Id))
+            {
+                button.Hovered = button.Pressed = false;
+                continue;
+            }
+            const UIRect rect = ComputeUIRect(*entity.RectTransform, *canvas);
+            button.Hovered = button.Interactable &&
+                std::fabs(ndc.X - rect.Center.X) <= rect.Size.X * 0.5f &&
+                std::fabs(ndc.Y - rect.Center.Y) <= rect.Size.Y * 0.5f;
+            if (pressed && button.Hovered) button.Pressed = true;
+            if (released)
+            {
+                if (button.Pressed && button.Hovered) clicked.push_back(entity.Id);
+                button.Pressed = false;
+            }
+        }
+        for (EntityId id : clicked) GetBehaviourRuntime().DispatchClick(id);
+    }
+
+    void Scene::UpdateAnimators(float deltaTime)
+    {
+        for (SceneEntity& entity : m_entities)
+        {
+            if (!entity.SpriteAnimator || !IsActiveInHierarchy(entity.Id)) continue;
+            SpriteAnimatorComponent& animator = *entity.SpriteAnimator;
+            const int frameCount = static_cast<int>(animator.Frames.size());
+            if (frameCount == 0) continue;
+            if (animator.Playing && animator.FramesPerSecond > 0.0f)
+            {
+                animator.Time += deltaTime;
+                int frame = static_cast<int>(animator.Time * animator.FramesPerSecond);
+                if (animator.Loop) frame %= frameCount;
+                else if (frame >= frameCount)
+                {
+                    frame = frameCount - 1;
+                    animator.Playing = false;
+                }
+                animator.CurrentFrame = std::max(0, frame);
+            }
+            animator.CurrentFrame = std::clamp(animator.CurrentFrame, 0, frameCount - 1);
+            if (!entity.SpriteRenderer2D) entity.SpriteRenderer2D.emplace();
+            entity.SpriteRenderer2D->Texture = animator.Frames[static_cast<std::size_t>(animator.CurrentFrame)];
         }
     }
 
@@ -809,6 +1038,7 @@ namespace Jevaing
 
         for (const SceneEntity& entity : m_entities)
         {
+            if (entity.Camera && !IsActiveInHierarchy(entity.Id)) continue;
             if (entity.Camera && !primaryCamera)
             {
                 primaryCamera = &entity;
@@ -852,7 +1082,21 @@ namespace Jevaing
 
         for (const SceneEntity& entity : m_entities)
         {
-            if (!entity.MeshRenderer)
+            if (!entity.Light || !IsActiveInHierarchy(entity.Id)) continue;
+            const Vec3 rotation = GetWorldTransform(entity.Id).Rotation;
+            const Mat4 lightRotation = Mat4::RotationX(rotation.X) *
+                Mat4::RotationY(rotation.Y) * Mat4::RotationZ(rotation.Z);
+            DirectionalLight light;
+            light.Direction = Normalize({ lightRotation.M[2][0], lightRotation.M[2][1], lightRotation.M[2][2] });
+            light.Color = entity.Light->Color;
+            light.Intensity = entity.Light->Intensity;
+            graphics.SetDirectionalLight(light);
+            break;
+        }
+
+        for (const SceneEntity& entity : m_entities)
+        {
+            if (!entity.MeshRenderer || !IsActiveInHierarchy(entity.Id))
             {
                 continue;
             }
@@ -904,6 +1148,22 @@ namespace Jevaing
 
     void Scene::OnUnload()
     {
+        // Unity sends OnDestroy to every object when its scene unloads.
+        if (m_behaviours)
+        {
+            m_behaviours->Bind(*this);
+            m_behaviours->DestroyAll();
+        }
+        for (SceneEntity& entity : m_entities)
+        {
+            if (entity.AudioSource)
+            {
+                if (entity.AudioSource->Handle != 0) Audio::Stop(entity.AudioSource->Handle);
+                entity.AudioSource->Handle = 0;
+                entity.AudioSource->Started = false;
+            }
+        }
+        m_pendingDestroy.clear();
         m_started = false;
         m_physicsAccumulator = 0.0;
         m_physics2D.Clear();
@@ -916,7 +1176,10 @@ namespace Jevaing
         std::string& error
     )
     {
-        return LoadFromFile(path, assetRoot, *this, error);
+        const bool loaded = LoadFromFile(path, assetRoot, *this, error);
+        // Audio::Play("Audio/jump.wav") resolves against the loaded scene's assets.
+        if (loaded && !assetRoot.empty()) Audio::SetSearchRoot(assetRoot);
+        return loaded;
     }
 
     bool Scene::Save(const std::string& path, std::string& error) const
@@ -946,8 +1209,42 @@ namespace Jevaing
                 << "position=" << Vec3ToString(transform.Position) << "\n"
                 << "rotation=" << Vec3ToString(transform.Rotation) << "\n"
                 << "scale=" << Vec3ToString(transform.Scale) << "\n";
+            // Written only when they differ from the defaults so older files stay unchanged.
+            if (!entity.Active) file << "active=0\n";
+            if (entity.Tag != "Untagged") file << "tag=" << entity.Tag << "\n";
+            if (entity.Layer != 0) file << "layer=" << entity.Layer << "\n";
             for (const std::string& script : entity.Scripts)
                 file << "script=" << script << "\n";
+
+            if (entity.Camera2D)
+            {
+                file << "camera2d.size=" << entity.Camera2D->OrthographicSize << "\n"
+                     << "camera2d.background=" << ColorToString(entity.Camera2D->Background) << "\n"
+                     << "camera2d.clear=" << (entity.Camera2D->ClearBackground ? 1 : 0) << "\n"
+                     << "camera2d.primary=" << (entity.Camera2D->Primary ? 1 : 0) << "\n";
+            }
+            if (entity.Light)
+            {
+                file << "light.color=" << ColorToString(entity.Light->Color) << "\n"
+                     << "light.intensity=" << entity.Light->Intensity << "\n";
+            }
+            if (entity.AudioSource)
+            {
+                file << "audio.clip=" << entity.AudioSource->ClipPath << "\n"
+                     << "audio.volume=" << entity.AudioSource->Volume << "\n"
+                     << "audio.loop=" << (entity.AudioSource->Loop ? 1 : 0) << "\n"
+                     << "audio.playOnAwake=" << (entity.AudioSource->PlayOnAwake ? 1 : 0) << "\n";
+            }
+            if (entity.SpriteAnimator)
+            {
+                file << "animator.frames=";
+                for (std::size_t i = 0; i < entity.SpriteAnimator->FramePaths.size(); ++i)
+                    file << (i ? ";" : "") << entity.SpriteAnimator->FramePaths[i];
+                file << "\n"
+                     << "animator.fps=" << entity.SpriteAnimator->FramesPerSecond << "\n"
+                     << "animator.loop=" << (entity.SpriteAnimator->Loop ? 1 : 0) << "\n"
+                     << "animator.playing=" << (entity.SpriteAnimator->Playing ? 1 : 0) << "\n";
+            }
 
             if (entity.Camera)
             {
@@ -981,6 +1278,8 @@ namespace Jevaing
                     << "sprite.size=" << Vec2ToString(entity.SpriteRenderer2D->Size) << "\n"
                     << "sprite.tint=" << ColorToString(entity.SpriteRenderer2D->Tint) << "\n"
                     << "sprite.layer=" << entity.SpriteRenderer2D->Layer << "\n";
+                if (entity.SpriteRenderer2D->FlipX) file << "sprite.flipX=1\n";
+                if (entity.SpriteRenderer2D->FlipY) file << "sprite.flipY=1\n";
             }
 
             if (entity.Canvas)
@@ -1029,6 +1328,7 @@ namespace Jevaing
                     << "rigidbody2d.linearDamping=" << entity.RigidBody2D->LinearDamping << "\n"
                     << "rigidbody2d.angularDamping=" << entity.RigidBody2D->AngularDamping << "\n"
                     << "rigidbody2d.enabled=" << (entity.RigidBody2D->Enabled ? 1 : 0) << "\n";
+                if (entity.RigidBody2D->FixedRotation) file << "rigidbody2d.fixedRotation=1\n";
             }
 
             if (entity.BoxCollider2D)
@@ -1256,6 +1556,69 @@ namespace Jevaing
             {
                 current->Name = value;
             }
+            else if (key == "active")
+            {
+                if (!ParseBool(value, current->Active))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "tag")
+            {
+                current->Tag = value.empty() ? std::string("Untagged") : value;
+            }
+            else if (key == "layer")
+            {
+                if (!ParseInt(value, current->Layer) || current->Layer < 0 || current->Layer > 31)
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key.rfind("camera2d.", 0) == 0)
+            {
+                current->Camera2D = current->Camera2D.value_or(Camera2DComponent{});
+                bool ok = false;
+                if (key == "camera2d.size") ok = ParseFloat(value, current->Camera2D->OrthographicSize);
+                else if (key == "camera2d.background") ok = ParseColor(value, current->Camera2D->Background);
+                else if (key == "camera2d.clear") ok = ParseBool(value, current->Camera2D->ClearBackground);
+                else if (key == "camera2d.primary") ok = ParseBool(value, current->Camera2D->Primary);
+                if (!ok) { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key.rfind("light.", 0) == 0)
+            {
+                current->Light = current->Light.value_or(LightComponent{});
+                bool ok = false;
+                if (key == "light.color") ok = ParseColor(value, current->Light->Color);
+                else if (key == "light.intensity") ok = ParseFloat(value, current->Light->Intensity);
+                if (!ok) { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key.rfind("audio.", 0) == 0)
+            {
+                current->AudioSource = current->AudioSource.value_or(AudioSourceComponent{});
+                bool ok = false;
+                if (key == "audio.clip") { current->AudioSource->ClipPath = value; ok = true; }
+                else if (key == "audio.volume") ok = ParseFloat(value, current->AudioSource->Volume);
+                else if (key == "audio.loop") ok = ParseBool(value, current->AudioSource->Loop);
+                else if (key == "audio.playOnAwake") ok = ParseBool(value, current->AudioSource->PlayOnAwake);
+                if (!ok) { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key.rfind("animator.", 0) == 0)
+            {
+                current->SpriteAnimator = current->SpriteAnimator.value_or(SpriteAnimatorComponent{});
+                bool ok = false;
+                if (key == "animator.frames")
+                {
+                    current->SpriteAnimator->FramePaths.clear();
+                    std::stringstream frames(value);
+                    std::string frame;
+                    while (std::getline(frames, frame, ';'))
+                    {
+                        frame = Trim(frame);
+                        if (!frame.empty()) current->SpriteAnimator->FramePaths.push_back(frame);
+                    }
+                    ok = true;
+                }
+                else if (key == "animator.fps") ok = ParseFloat(value, current->SpriteAnimator->FramesPerSecond);
+                else if (key == "animator.loop") ok = ParseBool(value, current->SpriteAnimator->Loop);
+                else if (key == "animator.playing") ok = ParseBool(value, current->SpriteAnimator->Playing);
+                if (!ok) { error = ParseError(key, lineNumber, path); return false; }
+            }
             else if (key == "parent")
             {
                 EntityId parent = InvalidEntityId;
@@ -1402,6 +1765,15 @@ namespace Jevaing
                     return false;
                 }
             }
+            else if (key == "sprite.flipX" || key == "sprite.flipY")
+            {
+                current->SpriteRenderer2D =
+                    current->SpriteRenderer2D.value_or(SpriteRenderer2DComponent{});
+                bool* target = key == "sprite.flipX"
+                    ? &current->SpriteRenderer2D->FlipX : &current->SpriteRenderer2D->FlipY;
+                if (!ParseBool(value, *target))
+                { error = ParseError(key, lineNumber, path); return false; }
+            }
             else if (key == "canvas.mode")
             {
                 current->Canvas = current->Canvas.value_or(CanvasComponent{});
@@ -1538,6 +1910,12 @@ namespace Jevaing
                     error = ParseError(key, lineNumber, path);
                     return false;
                 }
+            }
+            else if (key == "rigidbody2d.fixedRotation")
+            {
+                current->RigidBody2D = current->RigidBody2D.value_or(RigidBody2DComponent{});
+                if (!ParseBool(value, current->RigidBody2D->FixedRotation))
+                { error = ParseError(key, lineNumber, path); return false; }
             }
             else if (key == "rigidbody2d.enabled")
             {
@@ -1892,6 +2270,7 @@ namespace Jevaing
             }
         }
 
+        loaded.m_assetRoot = assetRoot;
         loaded.AttachLoadedAssets(assetRoot, error);
 
         if (!error.empty())
@@ -2046,6 +2425,17 @@ namespace Jevaing
 
     void Scene::AttachLoadedAssets(const std::string& assetRoot, std::string& error)
     {
+        m_assetRoot = assetRoot;
+        for (SceneEntity& entity : m_entities)
+        {
+            AttachEntityAssets(entity, error);
+            if (!error.empty()) return;
+        }
+    }
+
+    void Scene::AttachEntityAssets(SceneEntity& target, std::string& error)
+    {
+        const std::string& assetRoot = m_assetRoot;
         namespace fs = std::filesystem;
         auto assetPath = [&](const std::string& relative) -> fs::path
         {
@@ -2061,8 +2451,8 @@ namespace Jevaing
             return a == root.end() && candidate != root ? candidate : fs::path{};
         };
 
-        for (SceneEntity& entity : m_entities)
         {
+            SceneEntity& entity = target;
             if (entity.MeshRenderer && !entity.MeshRenderer->ModelPath.empty())
             {
                 const fs::path modelPath = assetPath(entity.MeshRenderer->ModelPath);
@@ -2158,6 +2548,26 @@ namespace Jevaing
                     return;
                 }
             }
+
+            if (entity.SpriteAnimator)
+            {
+                entity.SpriteAnimator->Frames.clear();
+                for (const std::string& frame : entity.SpriteAnimator->FramePaths)
+                {
+                    const fs::path texturePath = assetPath(frame);
+                    std::string loadError;
+                    std::shared_ptr<const Texture2D> texture = texturePath.empty()
+                        ? nullptr : Assets::LoadTexture2D(texturePath.string(), &loadError);
+                    if (!texture)
+                    {
+                        error = "Entity " + std::to_string(entity.Id) +
+                            " references missing animation frame: " + frame +
+                            (loadError.empty() ? std::string{} : " (" + loadError + ")");
+                        return;
+                    }
+                    entity.SpriteAnimator->Frames.push_back(texture);
+                }
+            }
         }
     }
 
@@ -2181,6 +2591,8 @@ namespace Jevaing
 
         for (const SceneEntity& entity : m_entities)
         {
+            // Inactive objects leave the physics world (pruned below).
+            if (!IsActiveInHierarchy(entity.Id)) continue;
             const Transform world = GetWorldTransform(entity.Id);
 
             if (entity.BoxCollider2D || entity.CircleCollider2D)
@@ -2251,5 +2663,297 @@ namespace Jevaing
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // Unity-style gameplay helpers
+    // ------------------------------------------------------------------------
+
+    BehaviourRuntime& Scene::GetBehaviourRuntime()
+    {
+        if (!m_behaviours) m_behaviours = std::make_shared<BehaviourRuntime>();
+        return *m_behaviours;
+    }
+
+    std::vector<EntityId> Scene::GetDescendants(EntityId id) const
+    {
+        std::vector<EntityId> result;
+        const SceneEntity* root = FindEntity(id);
+        if (!root) return result;
+        std::vector<EntityId> stack(root->Children.rbegin(), root->Children.rend());
+        while (!stack.empty() && result.size() <= m_entities.size())
+        {
+            const EntityId current = stack.back();
+            stack.pop_back();
+            const SceneEntity* entity = FindEntity(current);
+            if (!entity) continue;
+            result.push_back(current);
+            for (auto child = entity->Children.rbegin(); child != entity->Children.rend(); ++child)
+                stack.push_back(*child);
+        }
+        return result;
+    }
+
+    bool Scene::IsActiveInHierarchy(EntityId id) const
+    {
+        const SceneEntity* current = FindEntity(id);
+        if (!current) return false;
+        for (std::size_t depth = 0; current && depth <= m_entities.size(); ++depth)
+        {
+            if (!current->Active) return false;
+            current = current->Parent == InvalidEntityId ? nullptr : FindEntity(current->Parent);
+        }
+        return true;
+    }
+
+    void Scene::SetActive(EntityId id, bool active)
+    {
+        SceneEntity* entity = FindEntity(id);
+        if (!entity || entity->Active == active) return;
+        entity->Active = active;
+        if (!m_behaviours) return;
+        // OnEnable/OnDisable run immediately, like GameObject.SetActive.
+        std::vector<EntityId> affected = { id };
+        const std::vector<EntityId> descendants = GetDescendants(id);
+        affected.insert(affected.end(), descendants.begin(), descendants.end());
+        for (EntityId target : affected) m_behaviours->SyncEntity(*this, target);
+    }
+
+    SceneEntity* Scene::FindEntityWithTag(const std::string& tag)
+    {
+        for (SceneEntity& entity : m_entities)
+            if (entity.Tag == tag) return &entity;
+        return nullptr;
+    }
+
+    std::vector<EntityId> Scene::FindEntitiesWithTag(const std::string& tag) const
+    {
+        std::vector<EntityId> result;
+        for (const SceneEntity& entity : m_entities)
+            if (entity.Tag == tag) result.push_back(entity.Id);
+        return result;
+    }
+
+    const std::string& Scene::GetAssetRoot() const
+    {
+        return m_assetRoot;
+    }
+
+    void Scene::SetAssetRoot(const std::string& assetRoot)
+    {
+        m_assetRoot = assetRoot;
+    }
+
+    std::string Scene::ResolveAssetPath(const std::string& relativePath) const
+    {
+        const std::filesystem::path path(relativePath);
+        if (relativePath.empty() || path.is_absolute() || m_assetRoot.empty()) return relativePath;
+        return (std::filesystem::path(m_assetRoot) / path).lexically_normal().string();
+    }
+
+    bool Scene::RefreshAssets(EntityId id, std::string* error)
+    {
+        SceneEntity* entity = FindEntity(id);
+        if (!entity)
+        {
+            if (error) *error = "RefreshAssets: entity does not exist.";
+            return false;
+        }
+        std::string localError;
+        AttachEntityAssets(*entity, localError);
+        if (error) *error = localError;
+        return localError.empty();
+    }
+
+    std::vector<EntityId> Scene::ImportEntities(const std::vector<SceneEntity>& source,
+        EntityId newParent)
+    {
+        std::unordered_map<EntityId, EntityId> remap;
+        for (const SceneEntity& entity : source) remap[entity.Id] = AllocateEntityId();
+
+        if (newParent != InvalidEntityId && !FindEntity(newParent)) newParent = InvalidEntityId;
+        std::vector<EntityId> created;
+        created.reserve(source.size());
+        for (const SceneEntity& original : source)
+        {
+            SceneEntity copy = original;
+            copy.Id = remap[original.Id];
+            copy.Children.clear();
+            const auto parent = remap.find(original.Parent);
+            copy.Parent = parent != remap.end() ? parent->second : newParent;
+            if (copy.AudioSource)
+            {
+                copy.AudioSource->Handle = 0;
+                copy.AudioSource->Started = false;
+            }
+            if (copy.UIButton) copy.UIButton->Hovered = copy.UIButton->Pressed = false;
+            m_entities.push_back(std::move(copy));
+            created.push_back(remap[original.Id]);
+        }
+        for (EntityId id : created)
+        {
+            const SceneEntity* entity = FindEntity(id);
+            if (!entity || entity->Parent == InvalidEntityId) continue;
+            const EntityId parentId = entity->Parent;
+            if (SceneEntity* parent = FindEntity(parentId)) parent->Children.push_back(id);
+        }
+        // Awake runs immediately for the new objects (Object.Instantiate).
+        bool anyScripts = false;
+        for (EntityId id : created)
+            if (const SceneEntity* entity = FindEntity(id)) anyScripts = anyScripts || !entity->Scripts.empty();
+        if (anyScripts)
+            for (EntityId id : created) GetBehaviourRuntime().SyncEntity(*this, id);
+        return created;
+    }
+
+    EntityId Scene::Instantiate(EntityId original, EntityId parent)
+    {
+        const SceneEntity* root = FindEntity(original);
+        if (!root) return InvalidEntityId;
+        std::vector<SceneEntity> source;
+        source.push_back(*root);
+        if (parent == InvalidEntityId)
+            source.front().Transform.LocalTransform = GetWorldTransform(original);
+        source.front().Parent = InvalidEntityId;
+        source.front().Name += " (Clone)";
+        for (EntityId id : GetDescendants(original))
+            if (const SceneEntity* entity = FindEntity(id)) source.push_back(*entity);
+        const std::vector<EntityId> created = ImportEntities(source, parent);
+        return created.empty() ? InvalidEntityId : created.front();
+    }
+
+    EntityId Scene::InstantiatePrefab(const std::string& prefabPath, std::string* error)
+    {
+        namespace fs = std::filesystem;
+        std::vector<fs::path> candidates;
+        const fs::path requested(prefabPath);
+        if (!requested.is_absolute() && !m_assetRoot.empty())
+            candidates.push_back(fs::path(m_assetRoot) / requested);
+        candidates.push_back(requested);
+        std::error_code ec;
+        fs::path found;
+        for (const fs::path& candidate : candidates)
+            if (fs::is_regular_file(candidate, ec)) { found = candidate; break; }
+        if (found.empty())
+        {
+            if (error) *error = "Prefab not found: " + prefabPath;
+            return InvalidEntityId;
+        }
+
+        Scene prefab;
+        std::string loadError;
+        if (!LoadFromFile(found.string(), m_assetRoot, prefab, loadError))
+        {
+            if (error) *error = loadError;
+            return InvalidEntityId;
+        }
+        // Roots first so the returned id is the prefab root.
+        std::vector<SceneEntity> source;
+        for (const SceneEntity& entity : prefab.m_entities)
+            if (entity.Parent == InvalidEntityId) source.push_back(entity);
+        for (const SceneEntity& entity : prefab.m_entities)
+            if (entity.Parent != InvalidEntityId) source.push_back(entity);
+        const std::vector<EntityId> created = ImportEntities(source, InvalidEntityId);
+        if (created.empty() && error) *error = "Prefab is empty: " + prefabPath;
+        return created.empty() ? InvalidEntityId : created.front();
+    }
+
+    bool Scene::SavePrefab(EntityId root, const std::string& path, std::string& error) const
+    {
+        const SceneEntity* rootEntity = FindEntity(root);
+        if (!rootEntity)
+        {
+            error = "SavePrefab: entity does not exist.";
+            return false;
+        }
+        Scene prefab(rootEntity->Name.empty() ? std::string("Prefab") : rootEntity->Name);
+        prefab.m_skybox.reset();
+        SceneEntity copy = *rootEntity;
+        copy.Parent = InvalidEntityId;
+        prefab.m_entities.push_back(copy);
+        for (EntityId id : GetDescendants(root))
+            if (const SceneEntity* entity = FindEntity(id)) prefab.m_entities.push_back(*entity);
+        return prefab.Save(path, error);
+    }
+
+    void Scene::Destroy(EntityId id, float delaySeconds)
+    {
+        if (!FindEntity(id)) return;
+        for (auto& pending : m_pendingDestroy)
+        {
+            if (pending.first == id)
+            {
+                pending.second = std::min(pending.second, std::max(0.0f, delaySeconds));
+                return;
+            }
+        }
+        m_pendingDestroy.emplace_back(id, std::max(0.0f, delaySeconds));
+    }
+
+    bool Scene::IsPendingDestroy(EntityId id) const
+    {
+        for (const auto& pending : m_pendingDestroy)
+            if (pending.second <= 0.0f)
+            {
+                if (pending.first == id) return true;
+                // Children of an object being destroyed go with it.
+                const SceneEntity* current = FindEntity(id);
+                for (std::size_t depth = 0; current && depth <= m_entities.size(); ++depth)
+                {
+                    if (current->Id == pending.first) return true;
+                    current = current->Parent == InvalidEntityId ? nullptr : FindEntity(current->Parent);
+                }
+            }
+        return false;
+    }
+
+    void Scene::DestroyImmediate(EntityId id)
+    {
+        if (!FindEntity(id)) return;
+        std::vector<EntityId> doomed = { id };
+        const std::vector<EntityId> descendants = GetDescendants(id);
+        doomed.insert(doomed.end(), descendants.begin(), descendants.end());
+
+        if (m_behaviours)
+        {
+            m_behaviours->Bind(*this);
+            for (EntityId target : doomed) m_behaviours->OnEntityDestroyed(target);
+        }
+        for (EntityId target : doomed)
+        {
+            SceneEntity* entity = FindEntity(target);
+            if (entity && entity->AudioSource && entity->AudioSource->Handle != 0)
+            {
+                Audio::Stop(entity->AudioSource->Handle);
+                entity->AudioSource->Handle = 0;
+            }
+            m_physics2D.RemoveEntity(target);
+            m_physics3D.RemoveEntity(target);
+        }
+        if (const SceneEntity* root = FindEntity(id))
+            if (root->Parent != InvalidEntityId) RemoveChildLink(root->Parent, id);
+
+        m_entities.erase(std::remove_if(m_entities.begin(), m_entities.end(),
+            [&](const SceneEntity& entity)
+            {
+                return std::find(doomed.begin(), doomed.end(), entity.Id) != doomed.end();
+            }), m_entities.end());
+        m_pendingDestroy.erase(std::remove_if(m_pendingDestroy.begin(), m_pendingDestroy.end(),
+            [&](const std::pair<EntityId, float>& pending)
+            {
+                return std::find(doomed.begin(), doomed.end(), pending.first) != doomed.end();
+            }), m_pendingDestroy.end());
+    }
+
+    void Scene::ProcessPendingDestroys(float deltaTime)
+    {
+        if (m_pendingDestroy.empty()) return;
+        std::vector<EntityId> ready;
+        for (auto& pending : m_pendingDestroy)
+        {
+            if (pending.second > 0.0f) pending.second -= deltaTime;
+            else ready.push_back(pending.first);
+        }
+        for (EntityId id : ready) DestroyImmediate(id);
     }
 }
