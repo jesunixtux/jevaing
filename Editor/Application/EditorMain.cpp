@@ -95,6 +95,7 @@ namespace
         bool ShowConsole = true;
         bool ShowBuildSettings = true;
         bool RequestUnsavedPopup = false;
+        bool RequestPlayTrustPopup = false;
         std::string NewProjectName = "MyGame";
         std::string NewProjectLocation;
         std::string OpenProjectPath;
@@ -190,6 +191,10 @@ namespace
     ID3D11ShaderResourceView* GetEditorTextureView(
         const std::shared_ptr<const Jevaing::Texture2D>& texture);
     EditorState g_editor;
+    // Set for automated smoke/passive runs only (parsed from argv further
+    // below): those drive known, repository-owned template projects, so Play
+    // skips the interactive trust prompt a real user would still see.
+    bool g_autoTrustPlayBuilds = false;
     PendingEditorAction g_pendingAction = PendingEditorAction::None;
     EditorProjectMode g_projectMode = EditorProjectMode::ThreeD;
 
@@ -1268,7 +1273,9 @@ namespace
             }
     }
 
-    void StartPlayMode()
+    // Actually compiles and launches the game. Only call once the project's
+    // build scripts are trusted (g_editor.BuildSettings.TrustProjectBuildScripts).
+    void BeginPlayBuild()
     {
         if (!g_editor.HasProject || g_editor.Playing || g_editor.PlayBuildPending) return;
         Jevaing::Internal::BuildSettings playSettings = g_editor.BuildSettings;
@@ -1278,8 +1285,6 @@ namespace
         playSettings.OutputDirectory = (std::filesystem::path(
             Jevaing::Internal::PlayBuildFolderName()) /
             std::to_string(GetCurrentProcessId())).string();
-        // Pressing Play explicitly requests a build of this project's C++ code.
-        playSettings.TrustProjectBuildScripts = true;
         playSettings.SmokeTestExport = false;
         std::error_code pathError;
         const std::filesystem::path sceneRelative = std::filesystem::relative(
@@ -1339,6 +1344,54 @@ namespace
             g_editor.PlayBuildPending = false;
             g_editor.PlayMessage = std::string("Could not start the Play build thread: ") + exception.what();
             Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
+        }
+    }
+
+    // Entry point for the Play button/shortcut. Pressing Play compiles and
+    // runs this project's CMake build scripts with the editor's own user
+    // permissions, so it must never grant trust silently: the first Play of
+    // a session asks for explicit confirmation, and an unchecked "Trust"
+    // box in Build Settings is honoured, not overridden.
+    void StartPlayMode()
+    {
+        if (!g_editor.HasProject || g_editor.Playing || g_editor.PlayBuildPending) return;
+        if (g_editor.BuildSettings.TrustProjectBuildScripts || g_autoTrustPlayBuilds)
+        {
+            g_editor.BuildSettings.TrustProjectBuildScripts = true;
+            BeginPlayBuild();
+            return;
+        }
+        g_editor.RequestPlayTrustPopup = true;
+    }
+
+    void RenderPlayTrustModal()
+    {
+        if (g_editor.RequestPlayTrustPopup)
+        {
+            ImGui::OpenPopup("Trust This Project?");
+            g_editor.RequestPlayTrustPopup = false;
+        }
+
+        if (ImGui::BeginPopupModal("Trust This Project?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::TextUnformatted("Play compiles and runs this project's CMake/C++ build");
+            ImGui::TextUnformatted("scripts with your own user permissions.");
+            ImGui::Spacing();
+            ImGui::TextUnformatted("Only trust projects whose code you wrote or reviewed.");
+            ImGui::Separator();
+
+            if (ImGui::Button("Trust and Play"))
+            {
+                g_editor.BuildSettings.TrustProjectBuildScripts = true;
+                ImGui::CloseCurrentPopup();
+                BeginPlayBuild();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+            {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
         }
     }
 
@@ -6203,6 +6256,7 @@ namespace
         }
         ImGui::DockSpaceOverViewport(dockspace, viewport);
         RenderUnsavedChangesModal();
+        RenderPlayTrustModal();
 
         if (!g_editor.HasProject)
         {
@@ -6636,10 +6690,10 @@ int main(int argc, char** argv)
         const std::string argument = argv[index];
         if (argument == "--project" && index + 1 < argc) project = argv[++index];
         else if (argument == "--select" && index + 1 < argc) g_initialSelection = argv[++index];
-        else if (argument == "--passive") g_passive = true;
-        else if (argument == "--smoke-play") g_smoke.Mode = SmokeMode::Play;
-        else if (argument == "--smoke-play-cancel") g_smoke.Mode = SmokeMode::PlayCancel;
-        else if (argument == "--smoke-simulate") g_smoke.Mode = SmokeMode::Simulate;
+        else if (argument == "--passive") { g_passive = true; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--smoke-play") { g_smoke.Mode = SmokeMode::Play; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--smoke-play-cancel") { g_smoke.Mode = SmokeMode::PlayCancel; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--smoke-simulate") { g_smoke.Mode = SmokeMode::Simulate; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-cancel-after" && index + 1 < argc)
             g_smoke.CancelAfterSeconds = std::max(0.0, std::atof(argv[++index]));
         else

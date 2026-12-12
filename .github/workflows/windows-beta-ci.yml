@@ -17,13 +17,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure engine and editor
-        run: cmake -S . -B build -DJEVAING_BUILD_C_SAMPLE=ON -DJEVAING_BUILD_SKYDODGE_SAMPLE=ON -DJEVAING_BUILD_EDITOR=ON -DJEVAING_BUILD_XBOX_SMOKE_TEST=OFF -DJEVAING_ENABLE_NATIVE_MODULES=ON -DJEVAING_ENABLE_MODS=ON
+        run: cmake -S . -B build -DJEVAING_BUILD_C_SAMPLE=ON -DJEVAING_BUILD_SKYDODGE_SAMPLE=ON -DJEVAING_BUILD_COINRUSH_SAMPLE=ON -DJEVAING_BUILD_ROLLER3D_SAMPLE=ON -DJEVAING_BUILD_EDITOR=ON -DJEVAING_BUILD_XBOX_SMOKE_TEST=OFF -DJEVAING_ENABLE_NATIVE_MODULES=ON -DJEVAING_ENABLE_MODS=ON
       - name: Compile engine, editor and sandbox
-        run: cmake --build build --config ${{ matrix.configuration }} --target JevaingSandbox JevaingEditor JevaingCSample SkyDodge2D JevaingModuleSmokeTest JevaingModContentTest
-      - name: Run headless engine tests
+        run: cmake --build build --config ${{ matrix.configuration }} --target JevaingSandbox JevaingEditor JevaingCSample SkyDodge2D CoinRush2D Roller3D JevaingModuleSmokeTest JevaingModContentTest
+      - name: Run headless (null renderer) engine tests
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          # These must not require a GPU-backed renderer; keep GPU-only checks
+          # in the "GPU-backed renderer tests" step below instead.
           $tests = @(
             "--self-test",
             "--project-template-test",
@@ -33,6 +35,7 @@ jobs:
             "--component-validation-test",
             "--component-roundtrip-test",
             "--build-cancel-test",
+            "--gameplay-api-test",
             "--physics-scene-serialization-test",
             "--physics-info",
             "--physics-2d-test",
@@ -45,15 +48,29 @@ jobs:
           }
           & .\bin\${{ matrix.configuration }}\JevaingEditor.exe --editor-info
           if ($LASTEXITCODE -ne 0) { throw "Editor info smoke failed" }
-          & .\bin\${{ matrix.configuration }}\JevaingSandbox.exe --scene-test --renderer null --frames 2
+      - name: Run GPU-backed renderer tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # --scene-test needs a real/software D3D11 device; it must never be
+          # combined with --renderer null (that previously always failed by
+          # design, not because of a product bug).
+          & .\bin\${{ matrix.configuration }}\JevaingSandbox.exe --scene-test --renderer directx --frames 30
           if ($LASTEXITCODE -ne 0) { throw "Scene and skybox smoke failed" }
-      - name: Verify 2D game sample
+      - name: Verify 2D game samples
         shell: pwsh
         run: |
           & .\build\bin\${{ matrix.configuration }}\SkyDodge2D.exe --logic-test
-          if ($LASTEXITCODE -ne 0) { throw "2D game logic failed" }
+          if ($LASTEXITCODE -ne 0) { throw "SkyDodge2D logic failed" }
           & .\build\bin\${{ matrix.configuration }}\SkyDodge2D.exe --renderer null --frames 2
-          if ($LASTEXITCODE -ne 0) { throw "2D game runtime failed" }
+          if ($LASTEXITCODE -ne 0) { throw "SkyDodge2D runtime failed" }
+          & .\build\bin\CoinRush2D\${{ matrix.configuration }}\CoinRush2D.exe --logic-test
+          if ($LASTEXITCODE -ne 0) { throw "CoinRush2D logic failed" }
+      - name: Verify 3D game sample
+        shell: pwsh
+        run: |
+          & .\build\bin\Roller3D\${{ matrix.configuration }}\Roller3D.exe --logic-test
+          if ($LASTEXITCODE -ne 0) { throw "Roller3D logic failed" }
       - name: Validate pure C game ABI
         shell: pwsh
         run: |

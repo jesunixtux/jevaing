@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Security fix: pressing Play no longer silently grants the opened project's
+  CMake build scripts full trust. The first Play of a session now shows an
+  explicit "Trust This Project?" confirmation; the Build Settings "Trust"
+  checkbox is honoured instead of being overridden. Automated/passive/smoke
+  editor runs (`--passive`, `--smoke-play`, `--smoke-play-cancel`,
+  `--smoke-simulate`) keep working unattended, since they only ever target
+  known template/sample projects.
+- CI: fix `--scene-test` being invoked with `--renderer null` (it requires a
+  GPU-backed renderer by design; this always failed and was a workflow bug,
+  not a product bug). It now runs in its own "GPU-backed renderer tests" step
+  with `--renderer directx`. Also build and run `--logic-test` for
+  `CoinRush2D` and `Roller3D` in CI, and run `--gameplay-api-test`.
 - Add a Unity-style gameplay layer: `Behaviour`/`GameObject` with the full
   lifecycle (`Awake`/`OnEnable`/`Start`/`Update`/`FixedUpdate`/`LateUpdate`/
   `OnDisable`/`OnDestroy`/`OnGUI`/`OnClick`), collision/trigger callbacks,
