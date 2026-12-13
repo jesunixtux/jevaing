@@ -202,6 +202,15 @@ namespace
     std::unique_ptr<Jevaing::Internal::D3D11Renderer> g_gamePreviewRenderer;
     int g_gamePreviewWidth = 0;
     int g_gamePreviewHeight = 0;
+    // Separate offscreen renderer for Scene View, which has its own camera
+    // (yaw/pitch/zoom) and can be a different size from the Game panel.
+    std::unique_ptr<Jevaing::Internal::D3D11Renderer> g_sceneViewRenderer;
+    int g_sceneViewRenderWidth = 0;
+    int g_sceneViewRenderHeight = 0;
+    // Pixel size of the Scene View canvas this frame; read by ProjectPoint3D
+    // (declared far below) to build a real camera matching the real render.
+    float g_sceneViewportWidth = 1280.0f;
+    float g_sceneViewportHeight = 720.0f;
     IDXGISwapChain* g_swapChain = nullptr;
     ID3D11RenderTargetView* g_renderTargetView = nullptr;
     HWND g_hwnd = nullptr;
@@ -472,6 +481,10 @@ namespace
     void UpdateUndoSystem();
     void PerformUndo();
     void PerformRedo();
+    ID3D11ShaderResourceView* RenderSceneViewPreview3D(Jevaing::Scene& scene,
+        const Jevaing::PerspectiveCamera& camera, int width, int height);
+    ID3D11ShaderResourceView* RenderSceneViewPreview2D(Jevaing::Scene& scene,
+        const Jevaing::Scene::Camera2DOverride& camera, int width, int height);
     void StopPlayMode();
     void CancelPlayBuild(bool waitForCompletion);
     void RemoveOwnPlayBuild(const std::string& projectDirectory);
@@ -596,9 +609,10 @@ namespace
 
     void CleanupDeviceD3D()
     {
-        // Must release its borrowed device/context reference before the
+        // Must release their borrowed device/context reference before the
         // device itself goes away.
         g_gamePreviewRenderer.reset();
+        g_sceneViewRenderer.reset();
         CleanupRenderTarget();
 
         if (g_swapChain)
@@ -3194,6 +3208,36 @@ namespace
         return LowerName(entity.Name).find(token) != std::string::npos;
     }
 
+    // A real camera orbiting `offset` (the Scene View focus point), derived
+    // from yaw/pitch/zoom so that it matches the old hand-rolled projection
+    // below exactly at the focus point (screen == center there) and keeps
+    // the same "scale" meaning (pixels per world unit at the focus plane).
+    // Used both to drive the real D3D11 preview and, in ProjectPoint3D
+    // below, to project gizmos/handles so they line up with it pixel for
+    // pixel (both read the identical view*projection matrix).
+    Jevaing::PerspectiveCamera BuildSceneViewCamera(const Jevaing::Vec3& focus, float scale)
+    {
+        const float yaw = g_editor.SceneViewYaw;
+        const float pitch = g_editor.SceneViewPitch;
+        const Jevaing::Vec3 forward = Jevaing::Normalize(Jevaing::Vec3{
+            std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) });
+        const Jevaing::Vec3 up = Jevaing::Normalize(Jevaing::Vec3{
+            -std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch) });
+        constexpr float fov = 0.9f; // ~51.5 degrees
+        const float halfViewportHeight = std::max(1.0f, g_sceneViewportHeight) * 0.5f;
+        const float distance = std::clamp(
+            halfViewportHeight / (std::max(1.0f, scale) * std::tan(fov * 0.5f)), 0.5f, 20000.0f);
+        Jevaing::PerspectiveCamera camera;
+        camera.Position = focus - forward * distance;
+        camera.Target = focus;
+        camera.Up = up;
+        camera.VerticalFovRadians = fov;
+        camera.AspectRatio = g_sceneViewportWidth / std::max(1.0f, g_sceneViewportHeight);
+        camera.NearPlane = std::max(0.01f, distance * 0.01f);
+        camera.FarPlane = distance * 10.0f + 1000.0f;
+        return camera;
+    }
+
     ImVec2 ProjectPoint3D(
         const Jevaing::Vec3& point,
         const ImVec2& center,
@@ -3201,20 +3245,37 @@ namespace
         const Jevaing::Vec3& offset
     )
     {
-        const float x = point.X - offset.X;
-        const float y = point.Y - offset.Y;
-        const float z = point.Z - offset.Z;
-        const float yaw = g_editor.SceneViewYaw;
-        const float pitch = g_editor.SceneViewPitch;
-        const float right = x * std::cos(yaw) - z * std::sin(yaw);
-        const float depth = x * std::sin(yaw) + z * std::cos(yaw);
-        const float vertical = y * std::cos(pitch) - depth * std::sin(pitch);
-        const float forward = y * std::sin(pitch) + depth * std::cos(pitch);
-        const float perspective = g_editor.SceneViewPerspective
-            ? std::clamp(16.0f / std::max(3.0f, 16.0f + forward), 0.25f, 4.0f)
-            : 1.0f;
-        return ImVec2(center.x + right * scale * perspective,
-            center.y - vertical * scale * perspective);
+        if (!g_editor.SceneViewPerspective)
+        {
+            // Orthographic toggle: keep the original hand-rolled projection
+            // (no real camera equivalent exists for it in this engine yet).
+            const float x = point.X - offset.X;
+            const float y = point.Y - offset.Y;
+            const float z = point.Z - offset.Z;
+            const float yaw = g_editor.SceneViewYaw;
+            const float pitch = g_editor.SceneViewPitch;
+            const float right = x * std::cos(yaw) - z * std::sin(yaw);
+            const float depth = x * std::sin(yaw) + z * std::cos(yaw);
+            const float vertical = y * std::cos(pitch) - depth * std::sin(pitch);
+            return ImVec2(center.x + right * scale, center.y - vertical * scale);
+        }
+
+        const Jevaing::PerspectiveCamera camera = BuildSceneViewCamera(offset, scale);
+        const Jevaing::Mat4 viewProjection = camera.GetViewMatrix() * camera.GetProjectionMatrix();
+        const float clipX = point.X * viewProjection.M[0][0] + point.Y * viewProjection.M[1][0] +
+            point.Z * viewProjection.M[2][0] + viewProjection.M[3][0];
+        const float clipY = point.X * viewProjection.M[0][1] + point.Y * viewProjection.M[1][1] +
+            point.Z * viewProjection.M[2][1] + viewProjection.M[3][1];
+        float clipW = point.X * viewProjection.M[0][3] + point.Y * viewProjection.M[1][3] +
+            point.Z * viewProjection.M[2][3] + viewProjection.M[3][3];
+        if (clipW < 0.0001f) clipW = 0.0001f; // behind the camera: clamp instead of flipping sign
+        // A clamped w can still blow the division up to an enormous value;
+        // clamp the final pixel position too so one off-screen/behind-camera
+        // point never corrupts an entire draw call (a line to it, a filled
+        // shape, ...). Still visually wrong for that one point, but confined.
+        return ImVec2(
+            std::clamp(center.x + (clipX / clipW) * (g_sceneViewportWidth * 0.5f), -32000.0f, 32000.0f),
+            std::clamp(center.y - (clipY / clipW) * (g_sceneViewportHeight * 0.5f), -32000.0f, 32000.0f));
     }
 
     void DrawIsoBox(
@@ -4524,6 +4585,8 @@ namespace
 
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const ImVec2 size = ImGui::GetContentRegionAvail();
+        g_sceneViewportWidth = std::max(1.0f, size.x);
+        g_sceneViewportHeight = std::max(1.0f, size.y);
         ImGui::InvisibleButton(
             "SceneCanvas",
             size,
@@ -4554,20 +4617,6 @@ namespace
         const ImVec2 mouse = io.MousePos;
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 canvasMax(origin.x + size.x, origin.y + size.y);
-        if (g_projectMode == EditorProjectMode::ThreeD && EditableScene().GetSkybox())
-        {
-            const Jevaing::Skybox& skybox = *EditableScene().GetSkybox();
-            const float horizonRatio = std::clamp(0.52f + g_editor.SceneViewPitch * 0.16f,
-                0.20f, 0.82f);
-            const float horizonY = origin.y + size.y * horizonRatio;
-            drawList->AddRectFilledMultiColor(origin, { canvasMax.x, horizonY },
-                PackColor(skybox.Zenith), PackColor(skybox.Zenith),
-                PackColor(skybox.Horizon), PackColor(skybox.Horizon));
-            drawList->AddRectFilledMultiColor({ origin.x, horizonY }, canvasMax,
-                PackColor(skybox.Horizon), PackColor(skybox.Horizon),
-                PackColor(skybox.Nadir), PackColor(skybox.Nadir));
-        }
-        else drawList->AddRectFilled(origin, canvasMax, IM_COL32(22, 24, 28, 255));
 
         if (hovered && io.MouseWheel != 0.0f)
         {
@@ -4582,10 +4631,57 @@ namespace
         const ImVec2 center(origin.x + size.x * 0.5f,
             origin.y + size.y * (g_projectMode == EditorProjectMode::TwoD ? 0.5f : 0.65f));
 
+        // Real DirectX render of the scene through the editor's own free
+        // camera, same technique as the Game panel; falls back to the old
+        // ImDrawList approximation (skybox gradient / solid fill, and the
+        // per-entity shape icons further below) when unavailable, or always
+        // for the orthographic toggle (no real orthographic camera yet).
+        ID3D11ShaderResourceView* renderedPreview = nullptr;
+        if (g_projectMode == EditorProjectMode::ThreeD && g_editor.SceneViewPerspective)
+        {
+            const Jevaing::PerspectiveCamera sceneCamera = BuildSceneViewCamera(offset, scale);
+            renderedPreview = RenderSceneViewPreview3D(EditableScene(), sceneCamera,
+                static_cast<int>(size.x), static_cast<int>(size.y));
+        }
+        else if (g_projectMode == EditorProjectMode::TwoD)
+        {
+            Jevaing::Scene::Camera2DOverride camera2D;
+            camera2D.Position = { offset.X, offset.Y };
+            camera2D.OrthographicSize = (size.y * 0.5f) / scale;
+            camera2D.ClearBackground = true;
+            camera2D.Background = { 22.0f / 255.0f, 24.0f / 255.0f, 28.0f / 255.0f, 1.0f };
+            renderedPreview = RenderSceneViewPreview2D(EditableScene(), camera2D,
+                static_cast<int>(size.x), static_cast<int>(size.y));
+        }
+
+        if (renderedPreview)
+        {
+            drawList->AddImage(reinterpret_cast<ImTextureID>(renderedPreview), origin, canvasMax);
+        }
+        else if (g_projectMode == EditorProjectMode::ThreeD && EditableScene().GetSkybox())
+        {
+            const Jevaing::Skybox& skybox = *EditableScene().GetSkybox();
+            const float horizonRatio = std::clamp(0.52f + g_editor.SceneViewPitch * 0.16f,
+                0.20f, 0.82f);
+            const float horizonY = origin.y + size.y * horizonRatio;
+            drawList->AddRectFilledMultiColor(origin, { canvasMax.x, horizonY },
+                PackColor(skybox.Zenith), PackColor(skybox.Zenith),
+                PackColor(skybox.Horizon), PackColor(skybox.Horizon));
+            drawList->AddRectFilledMultiColor({ origin.x, horizonY }, canvasMax,
+                PackColor(skybox.Horizon), PackColor(skybox.Horizon),
+                PackColor(skybox.Nadir), PackColor(skybox.Nadir));
+        }
+        else drawList->AddRectFilled(origin, canvasMax, IM_COL32(22, 24, 28, 255));
+
         const int verticalLineCount = static_cast<int>(size.x / scale) + 4;
         const int horizontalLineCount = static_cast<int>(size.y / scale) + 4;
-        if (g_projectMode == EditorProjectMode::ThreeD)
+        if (g_projectMode == EditorProjectMode::ThreeD && !renderedPreview)
         {
+            // This fixed +/-20 grid has no notion of camera distance/frustum,
+            // which is fine for the old direction-only fake projection but
+            // would draw wild, mostly-behind-camera lines through a real
+            // perspective camera at typical zoom levels; the real-rendered
+            // ground plane already gives spatial context in that case.
             drawList->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
             for (int i = -20; i <= 20; ++i)
             {
@@ -4596,7 +4692,7 @@ namespace
             }
             drawList->PopClipRect();
         }
-        else
+        else if (g_projectMode == EditorProjectMode::TwoD)
         {
             const float gridX = center.x - std::fmod(offset.X * scale, scale);
             const float gridY = center.y + std::fmod(offset.Y * scale, scale);
@@ -4678,16 +4774,21 @@ namespace
         // Keep objects that project outside the viewport from painting over the
         // Scene toolbar and neighbouring panels.
         drawList->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-        for (const Jevaing::SceneEntity& entity : EditableScene().GetEntities())
+        if (!renderedPreview)
         {
-            DrawSceneEntity(
-                drawList,
-                entity,
-                center,
-                scale,
-                entity.Id == g_editor.SelectedEntity,
-                offset
-            );
+            // Real rendering already drew every mesh/sprite; this fake
+            // per-entity shape approximation is only needed as a fallback.
+            for (const Jevaing::SceneEntity& entity : EditableScene().GetEntities())
+            {
+                DrawSceneEntity(
+                    drawList,
+                    entity,
+                    center,
+                    scale,
+                    entity.Id == g_editor.SelectedEntity,
+                    offset
+                );
+            }
         }
         if (g_editor.ShowColliders)
         {
@@ -4971,36 +5072,75 @@ namespace
         std::vector<Triangle> m_triangles;
     };
 
-    // Renders scene into the shared offscreen preview renderer and returns
-    // its colour texture view, or nullptr if the renderer could not be
-    // created/sized (falls back to the old placeholder text in that case).
-    ID3D11ShaderResourceView* RenderScenePreview(Jevaing::Scene& scene, int width, int height)
+    // Renders into one of the shared offscreen preview renderers (lazily
+    // created/resized as needed) and returns its colour texture view, or
+    // nullptr if it could not be created/sized (callers fall back to the old
+    // ImDrawList-based preview in that case).
+    template <typename RenderCallback>
+    ID3D11ShaderResourceView* RenderOffscreenPreview(
+        std::unique_ptr<Jevaing::Internal::D3D11Renderer>& rendererSlot,
+        int& trackedWidth, int& trackedHeight,
+        int width, int height, RenderCallback&& renderCallback)
     {
         if (!g_device || !g_context || width <= 0 || height <= 0) return nullptr;
-        if (!g_gamePreviewRenderer)
+        if (!rendererSlot)
         {
-            g_gamePreviewRenderer = std::make_unique<Jevaing::Internal::D3D11Renderer>(
+            rendererSlot = std::make_unique<Jevaing::Internal::D3D11Renderer>(
                 Jevaing::Internal::RendererConfig{});
-            if (!g_gamePreviewRenderer->InitializeOffscreen(g_device, g_context, width, height))
+            if (!rendererSlot->InitializeOffscreen(g_device, g_context, width, height))
             {
-                g_gamePreviewRenderer.reset();
+                rendererSlot.reset();
                 return nullptr;
             }
-            g_gamePreviewWidth = width;
-            g_gamePreviewHeight = height;
+            trackedWidth = width;
+            trackedHeight = height;
         }
-        else if (width != g_gamePreviewWidth || height != g_gamePreviewHeight)
+        else if (width != trackedWidth || height != trackedHeight)
         {
-            if (!g_gamePreviewRenderer->ResizeOffscreen(width, height)) return nullptr;
-            g_gamePreviewWidth = width;
-            g_gamePreviewHeight = height;
+            if (!rendererSlot->ResizeOffscreen(width, height)) return nullptr;
+            trackedWidth = width;
+            trackedHeight = height;
         }
 
-        g_gamePreviewRenderer->BeginFrame();
-        scene.Render(static_cast<Jevaing::Graphics3D&>(*g_gamePreviewRenderer));
-        scene.Render(static_cast<Jevaing::Graphics2D&>(*g_gamePreviewRenderer));
-        g_gamePreviewRenderer->EndFrame();
-        return g_gamePreviewRenderer->GetColorTextureView();
+        rendererSlot->BeginFrame();
+        renderCallback(*rendererSlot);
+        rendererSlot->EndFrame();
+        return rendererSlot->GetColorTextureView();
+    }
+
+    // Game panel preview: the scene's own camera, exactly like the compiled game.
+    ID3D11ShaderResourceView* RenderScenePreview(Jevaing::Scene& scene, int width, int height)
+    {
+        return RenderOffscreenPreview(g_gamePreviewRenderer, g_gamePreviewWidth, g_gamePreviewHeight,
+            width, height,
+            [&](Jevaing::Internal::D3D11Renderer& renderer)
+            {
+                scene.Render(static_cast<Jevaing::Graphics3D&>(renderer));
+                scene.Render(static_cast<Jevaing::Graphics2D&>(renderer));
+            });
+    }
+
+    // Scene View preview: the editor's own free camera, not the scene's.
+    ID3D11ShaderResourceView* RenderSceneViewPreview3D(Jevaing::Scene& scene,
+        const Jevaing::PerspectiveCamera& camera, int width, int height)
+    {
+        return RenderOffscreenPreview(g_sceneViewRenderer, g_sceneViewRenderWidth, g_sceneViewRenderHeight,
+            width, height,
+            [&](Jevaing::Internal::D3D11Renderer& renderer)
+            {
+                scene.Render(static_cast<Jevaing::Graphics3D&>(renderer), &camera);
+            });
+    }
+
+    ID3D11ShaderResourceView* RenderSceneViewPreview2D(Jevaing::Scene& scene,
+        const Jevaing::Scene::Camera2DOverride& camera, int width, int height)
+    {
+        return RenderOffscreenPreview(g_sceneViewRenderer, g_sceneViewRenderWidth, g_sceneViewRenderHeight,
+            width, height,
+            [&](Jevaing::Internal::D3D11Renderer& renderer)
+            {
+                scene.Render(static_cast<Jevaing::Graphics2D&>(renderer), &camera);
+            });
     }
 
     void RenderGameView()
@@ -7578,6 +7718,7 @@ int main(int argc, char** argv)
     {
         return RunColliderMathTest();
     }
+
 
     std::string project;
     for (int index = 1; index < argc; ++index)

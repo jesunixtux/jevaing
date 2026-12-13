@@ -104,14 +104,19 @@ several scripts to one object.
   Duplicate (Ctrl+D), Delete (Del, goes to the Recycle Bin).
 - Renaming a script updates the references in the open scene.
 
-## Real rendering in the Game panel
+## Real rendering in Game and Scene views
 
-The **Game** panel's Edit/Simulate-mode preview now renders with the real
-DirectX 11 pipeline (an offscreen render target), calling the exact same
-`Scene::Render` the compiled game calls — sprites, 3D meshes, lighting,
-skybox and UI all look exactly like Play. Only Scene View (camera
-navigation, gizmos) still uses the lighter editor preview renderer described
-below.
+Both the **Game** panel's Edit/Simulate-mode preview and **Scene View** now
+render with the real DirectX 11 pipeline (an offscreen render target per
+panel): sprites, 3D meshes, lighting, skybox and UI look exactly like Play.
+Game calls the exact same `Scene::Render` the compiled game calls, through
+the scene's own camera. Scene View renders through the editor's own free
+camera (yaw/pitch/zoom) instead, via an explicit camera override
+(`Scene::Render(..., cameraOverride)`); its gizmos, collider wireframes and
+grid are computed from that same camera matrix, so they line up with the
+real image pixel for pixel. The one gap: the Orthographic toggle in Scene
+View still uses the older ImDrawList preview, since this engine has no real
+orthographic camera yet; it falls back automatically.
 
 ## Project Settings
 

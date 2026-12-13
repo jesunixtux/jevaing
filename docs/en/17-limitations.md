@@ -47,8 +47,10 @@ lists honestly what is missing or different, so you can plan around it.
 
 - No Undo/Redo, no prefab editing mode (prefabs are files created from code or by
   hand), no animation window, no asset import settings.
-- The Game panel renders with the real DirectX 11 pipeline in Edit/Simulate
-  mode too; Scene View (free camera, gizmos) still uses an editor preview.
+- The Game and Scene panels render with the real DirectX 11 pipeline in
+  Edit/Simulate mode too; Scene View's Orthographic toggle still falls back
+  to an ImDrawList editor preview, since there is no real orthographic
+  camera yet.
 
 ## Platforms
 

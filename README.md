@@ -309,7 +309,7 @@ Until step 4 is confirmed by the user, Xbox remains **PENDING HARDWARE VALIDATIO
 
 ## Current Limitations
 
-- Game view now renders with the real DirectX 11 pipeline (offscreen render target) in Edit/Simulate mode too, not just Play. Scene View (free camera, gizmos) still uses a lighter editor preview renderer.
+- Game and Scene views now render with the real DirectX 11 pipeline (offscreen render targets) in Edit/Simulate mode too, not just Play; Scene View's free camera, gizmos and collider wireframes align with the real image since they share the same camera matrix. The Scene View orthographic toggle still falls back to the older preview renderer (no real orthographic camera yet).
 - Transform and orientation gizmos are available; local/global coordinates, multi-selection and vertex snapping remain pending.
 - Behaviour scripts have no serialized/Inspector-editable fields; prefabs are created from code or by hand, with no visual prefab editing mode; no animation editor or full material editor.
 - No Undo/Redo and no hot reload: changing a script requires Play to recompile.

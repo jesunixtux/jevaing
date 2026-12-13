@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Extend the real-rendering work above to **Scene View** too: it now renders
+  through the editor's own free camera (yaw/pitch/zoom) via a new explicit
+  camera-override API (`Scene::Render(Graphics3D&, const PerspectiveCamera*)`,
+  `Scene::Render(Graphics2D&, const Scene::Camera2DOverride*)`, both default
+  to `nullptr` so every existing caller, including the compiled game, is
+  unaffected). The editor's hand-rolled fake 3D projection (`ProjectPoint3D`,
+  used by every gizmo, collider wireframe and the orientation gizmo) was
+  replaced with the real camera's view*projection matrix for the
+  perspective case, so gizmos and colliders now line up with the real image
+  pixel-for-pixel (verified visually: a selected wall's green collider
+  wireframe and move-gizmo arrows sit exactly on the real rendered mesh).
+  The fixed-size ImDrawList grid overlay, which has no notion of a camera
+  frustum, is skipped in this mode (real geometry already gives spatial
+  context) to avoid drawing degenerate off/behind-camera lines; the
+  Orthographic toggle still uses the previous fake projection and overlay
+  entirely, since this engine has no real orthographic camera yet.
+  `ProjectPoint3D`'s output is also clamped to a sane pixel range as a
+  defensive measure against any single behind-camera point. Re-verified the
+  full regression suite afterwards (self-test, gameplay-api-test, both
+  sample logic tests, all editor smoke tests) with no failures.
 - The editor's **Game** panel now renders its Edit/Simulate-mode preview
   with the real DirectX 11 pipeline instead of the old ImDrawList-based
   fake renderer: an offscreen render target sharing the editor's own D3D11

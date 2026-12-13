@@ -846,7 +846,7 @@ namespace Jevaing
         return { (ndc.X + 1.0f) * 0.5f * width, (1.0f - ndc.Y) * 0.5f * height };
     }
 
-    void Scene::Render(Graphics2D& graphics)
+    void Scene::Render(Graphics2D& graphics, const Camera2DOverride* cameraOverride)
     {
         std::vector<const SceneEntity*> sprites;
         std::vector<const SceneEntity*> uiElements;
@@ -872,11 +872,20 @@ namespace Jevaing
         );
 
         // With a Camera2D, sprites live in world units; without one they use the
-        // legacy -1..1 screen coordinates.
-        const SceneEntity* camera = FindPrimaryCamera2D();
+        // legacy -1..1 screen coordinates. cameraOverride (e.g. the editor's
+        // Scene View) takes priority over the scene's own Camera2D.
+        const SceneEntity* camera = cameraOverride ? nullptr : FindPrimaryCamera2D();
+        const bool hasCamera = cameraOverride != nullptr || camera != nullptr;
         Vec2 cameraPosition = {};
         Vec2 halfExtents = { 1.0f, 1.0f };
-        if (camera)
+        if (cameraOverride)
+        {
+            cameraPosition = cameraOverride->Position;
+            halfExtents.Y = std::max(0.0001f, cameraOverride->OrthographicSize);
+            halfExtents.X = halfExtents.Y * Screen::AspectRatio();
+            if (cameraOverride->ClearBackground) graphics.Clear(cameraOverride->Background);
+        }
+        else if (camera)
         {
             const Transform view = GetWorldTransform(camera->Id);
             cameraPosition = { view.Position.X, view.Position.Y };
@@ -889,7 +898,7 @@ namespace Jevaing
         {
             const SpriteRenderer2DComponent& sprite = *entity->SpriteRenderer2D;
             const Transform world = GetWorldTransform(entity->Id);
-            if (!camera)
+            if (!hasCamera)
             {
                 graphics.DrawSprite(sprite.Texture, { world.Position.X, world.Position.Y },
                     sprite.Size, sprite.Tint);
@@ -1032,8 +1041,15 @@ namespace Jevaing
         }
     }
 
-    void Scene::Render(Graphics3D& graphics)
+    void Scene::Render(Graphics3D& graphics, const PerspectiveCamera* cameraOverride)
     {
+        if (cameraOverride)
+        {
+            graphics.SetCamera(*cameraOverride);
+            if (m_skybox) graphics.DrawSkybox(*m_skybox);
+        }
+        else
+        {
         const SceneEntity* primaryCamera = nullptr;
 
         for (const SceneEntity& entity : m_entities)
@@ -1078,6 +1094,7 @@ namespace Jevaing
             }
 
             return;
+        }
         }
 
         for (const SceneEntity& entity : m_entities)

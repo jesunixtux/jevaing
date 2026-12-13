@@ -107,14 +107,20 @@ instancia) y varios scripts a un mismo objeto.
 - Doble clic en un `.scene` lo abre en el editor.
 - Renombrar un script actualiza sus referencias en la escena abierta.
 
-## Renderizado real en el panel Game
+## Renderizado real en Game y Scene View
 
-La previsualización del panel **Game** en modo Edit/Simulate ahora se dibuja
-con el pipeline real de DirectX 11 (un render target fuera de pantalla),
-llamando exactamente al mismo `Scene::Render` que usa el juego compilado:
-sprites, mallas 3D, iluminación, cielo e interfaz se ven igual que en Play.
-Solo Scene View (navegación de cámara, gizmos) sigue usando el renderizador
-de previsualización más ligero descrito abajo.
+Tanto la previsualización del panel **Game** en modo Edit/Simulate como
+**Scene View** ahora se dibujan con el pipeline real de DirectX 11 (un render
+target fuera de pantalla por panel): sprites, mallas 3D, iluminación, cielo e
+interfaz se ven igual que en Play. Game llama exactamente al mismo
+`Scene::Render` que usa el juego compilado, con la cámara propia de la
+escena. Scene View, en cambio, usa la cámara libre del editor (yaw/pitch/
+zoom) mediante una cámara explícita (`Scene::Render(..., cameraOverride)`);
+sus gizmos, wireframes de colliders y cuadrícula se calculan con esa misma
+matriz de cámara, así que coinciden con la imagen real píxel a píxel. La
+única salvedad: el modo Ortho de Scene View sigue usando la previsualización
+antigua basada en ImDrawList, porque el motor todavía no tiene una cámara
+ortográfica real; cae a ese modo automáticamente.
 
 ## Project Settings
 

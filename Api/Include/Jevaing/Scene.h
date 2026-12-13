@@ -70,8 +70,19 @@ namespace Jevaing
         void OnLoad();
         void OnStart();
         void Update(double deltaTime);
-        void Render(Graphics2D& graphics);
-        void Render(Graphics3D& graphics);
+        // Optional camera used instead of the scene's own primary
+        // Camera2D/Camera component, e.g. for the editor's free-roaming
+        // Scene View camera. Null (the default) preserves the original
+        // behaviour used by every compiled game.
+        struct Camera2DOverride
+        {
+            Vec2 Position = {};
+            float OrthographicSize = 5.0f;
+            bool ClearBackground = false;
+            Color Background = Color::Black();
+        };
+        void Render(Graphics2D& graphics, const Camera2DOverride* cameraOverride = nullptr);
+        void Render(Graphics3D& graphics, const PerspectiveCamera* cameraOverride = nullptr);
         void OnUnload();
 
         bool Load(const std::string& path, const std::string& assetRoot, std::string& error);

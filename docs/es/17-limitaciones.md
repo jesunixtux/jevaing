@@ -43,9 +43,10 @@ producción equivalente.
 
 - Sin Deshacer/Rehacer, ventana de animación o configuración avanzada de importación.
 - Los prefabs se crean con código o archivos de texto, sin modo visual de edición.
-- El panel Game también usa el pipeline real de DirectX 11 en modo
-  Edit/Simulate; Scene View (cámara libre, gizmos) sigue siendo una
-  previsualización del editor.
+- Los paneles Game y Scene también usan el pipeline real de DirectX 11 en
+  modo Edit/Simulate; el modo Ortho de Scene View sigue cayendo a la
+  previsualización antigua basada en ImDrawList, porque todavía no hay una
+  cámara ortográfica real.
 - macOS/Linux solo tienen el núcleo sin gráficos; Xbox es experimental.
 
 El [roadmap](../../ROADMAP.md) recoge prioridades; el
