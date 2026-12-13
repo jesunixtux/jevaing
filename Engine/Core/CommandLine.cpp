@@ -243,6 +243,18 @@ namespace Jevaing::Internal
             {
                 options.DrawCallCountTest = true;
             }
+            else if (argument == "--dump-script-fields")
+            {
+                if (index + 2 >= argc)
+                {
+                    error = "--dump-script-fields requires an output path and a "
+                        "semicolon-separated list of script paths.";
+                    return false;
+                }
+                options.DumpScriptFields = true;
+                options.DumpScriptFieldsOutputPath = argv[++index];
+                options.DumpScriptFieldsPaths = argv[++index];
+            }
             else if (argument == "--gameplay-api-test")
             {
                 options.GameplayApiTest = true;

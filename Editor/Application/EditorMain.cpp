@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <sstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -66,6 +67,19 @@ namespace
     // one is simulated, and the Inspector's own "Edit Collider" checkbox
     // always names the exact component it belongs to.
     enum class ColliderEditKind { None, Box2D, Circle2D, Box3D, Sphere3D, Capsule3D };
+
+    // One JEVAING_FIELD descriptor learned from a compiled Play build (see
+    // RunScriptFieldManifestDump): the editor process never has the
+    // project's own scripts compiled in, so it cannot call
+    // Jevaing::FindBehaviourFields itself; this is read instead from a
+    // manifest the compiled, already-trusted executable wrote out.
+    struct ScriptFieldManifestEntry
+    {
+        std::string ScriptPath;
+        std::string FieldName;
+        Jevaing::ScriptFieldType Type = Jevaing::ScriptFieldType::Float;
+        std::string DefaultValue;
+    };
 
     struct EditorState
     {
@@ -114,6 +128,10 @@ namespace
         std::string NewProjectLocation;
         std::string OpenProjectPath;
         std::vector<std::string> RecentProjects;
+        // Learned from the current project's manifest file (if any); see
+        // ScriptFieldManifestEntry. Reloaded on project open and after
+        // every successful Play build.
+        std::vector<ScriptFieldManifestEntry> ScriptFieldManifest;
         std::string HubMessage;
         std::string CurrentScenePath;
         std::string PendingPath;
@@ -867,6 +885,138 @@ namespace
         return result;
     }
 
+    // Where the project's learned script-field manifest lives: a small,
+    // project-local text file, not part of Assets/Scenes/Source, so it is
+    // never picked up by the project's own build or exports.
+    std::filesystem::path ScriptFieldManifestPath(const std::string& projectDirectory)
+    {
+        return std::filesystem::path(projectDirectory) / ".jevaing-script-fields.manifest";
+    }
+
+    std::vector<ScriptFieldManifestEntry> ParseScriptFieldManifest(const std::string& content)
+    {
+        std::vector<ScriptFieldManifestEntry> entries;
+        std::istringstream stream(content);
+        std::string line;
+        while (std::getline(stream, line))
+        {
+            if (line.rfind("field=", 0) != 0) continue;
+            const std::string value = line.substr(6);
+            const std::size_t firstBar = value.find('|');
+            const std::size_t secondBar = firstBar == std::string::npos
+                ? std::string::npos : value.find('|', firstBar + 1);
+            const std::size_t thirdBar = secondBar == std::string::npos
+                ? std::string::npos : value.find('|', secondBar + 1);
+            if (firstBar == std::string::npos || secondBar == std::string::npos ||
+                thirdBar == std::string::npos)
+                continue;
+            ScriptFieldManifestEntry entry;
+            entry.ScriptPath = value.substr(0, firstBar);
+            entry.FieldName = value.substr(firstBar + 1, secondBar - firstBar - 1);
+            const std::string typeName = value.substr(secondBar + 1, thirdBar - secondBar - 1);
+            entry.Type = typeName == "int" ? Jevaing::ScriptFieldType::Int :
+                typeName == "bool" ? Jevaing::ScriptFieldType::Bool : Jevaing::ScriptFieldType::Float;
+            entry.DefaultValue = value.substr(thirdBar + 1);
+            entries.push_back(std::move(entry));
+        }
+        return entries;
+    }
+
+    void LoadScriptFieldManifest()
+    {
+        g_editor.ScriptFieldManifest.clear();
+        const std::filesystem::path path = ScriptFieldManifestPath(g_editor.Project.ProjectDirectory);
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return;
+        const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        g_editor.ScriptFieldManifest = ParseScriptFieldManifest(content);
+    }
+
+    void SaveScriptFieldManifest()
+    {
+        const std::filesystem::path path = ScriptFieldManifestPath(g_editor.Project.ProjectDirectory);
+        std::ofstream file(path, std::ios::binary);
+        if (!file) return;
+        for (const ScriptFieldManifestEntry& entry : g_editor.ScriptFieldManifest)
+        {
+            const char* typeName = entry.Type == Jevaing::ScriptFieldType::Int ? "int" :
+                entry.Type == Jevaing::ScriptFieldType::Bool ? "bool" : "float";
+            file << "field=" << entry.ScriptPath << "|" << entry.FieldName << "|" << typeName << "|"
+                << entry.DefaultValue << "\n";
+        }
+    }
+
+    // Runs the just-compiled Play executable once in a special headless
+    // mode that writes out its JEVAING_FIELD reflection for the given
+    // scripts, then merges the result into the project's persistent
+    // manifest. Safe to call here: `executablePath` is already the
+    // project's own trusted, freshly compiled build (the same one about to
+    // be launched as the real Play session), and the dump mode never
+    // creates a window or runs any gameplay code.
+    void RunScriptFieldManifestDump(const std::filesystem::path& executablePath)
+    {
+        std::vector<std::string> scriptPaths;
+        for (const Jevaing::SceneEntity& entity : g_editor.EditScene.GetEntities())
+            for (const std::string& script : entity.Scripts)
+                if (std::find(scriptPaths.begin(), scriptPaths.end(), script) == scriptPaths.end())
+                    scriptPaths.push_back(script);
+        if (scriptPaths.empty()) return;
+
+        std::string scriptPathList;
+        for (const std::string& script : scriptPaths)
+        {
+            if (!scriptPathList.empty()) scriptPathList += ";";
+            scriptPathList += script;
+        }
+
+        const std::filesystem::path tempManifest = executablePath.parent_path() / "script-fields.tmp";
+        std::error_code removeError;
+        std::filesystem::remove(tempManifest, removeError);
+
+        const std::wstring file = executablePath.wstring();
+        std::wstring command = L"\"" + file + L"\" --dump-script-fields \"" +
+            tempManifest.wstring() + L"\" \"" +
+            std::wstring(scriptPathList.begin(), scriptPathList.end()) + L"\"";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, executablePath.parent_path().wstring().c_str(), &startup, &process))
+        {
+            Jevaing::Internal::Logger::Warning(
+                "Could not run the script field manifest dump; the Inspector will not show new script fields yet.");
+            return;
+        }
+        CloseHandle(process.hThread);
+        // Must never hang Play on a stuck dump: the mode is supposed to
+        // exit almost instantly (no window, no gameplay), so a few seconds
+        // is already generous; kill it and move on if it somehow doesn't.
+        if (WaitForSingleObject(process.hProcess, 5000) != WAIT_OBJECT_0)
+            TerminateProcess(process.hProcess, 1);
+        CloseHandle(process.hProcess);
+
+        std::ifstream dumped(tempManifest, std::ios::binary);
+        if (!dumped)
+        {
+            std::filesystem::remove(tempManifest, removeError);
+            return;
+        }
+        const std::string content((std::istreambuf_iterator<char>(dumped)), std::istreambuf_iterator<char>());
+        dumped.close();
+        std::filesystem::remove(tempManifest, removeError);
+        const std::vector<ScriptFieldManifestEntry> freshEntries = ParseScriptFieldManifest(content);
+
+        // Merge: replace entries for the scripts just dumped, keep entries
+        // for any other script the manifest already knew about.
+        std::vector<ScriptFieldManifestEntry> merged;
+        for (ScriptFieldManifestEntry& existing : g_editor.ScriptFieldManifest)
+            if (std::find(scriptPaths.begin(), scriptPaths.end(), existing.ScriptPath) == scriptPaths.end())
+                merged.push_back(std::move(existing));
+        for (const ScriptFieldManifestEntry& fresh : freshEntries) merged.push_back(fresh);
+        g_editor.ScriptFieldManifest = std::move(merged);
+        SaveScriptFieldManifest();
+    }
+
     bool LoadProject(const std::string& projectPath)
     {
         std::string error;
@@ -921,6 +1071,7 @@ namespace
         if (g_editor.RecentProjects.size() > 10) g_editor.RecentProjects.resize(10);
         SaveRecentProjects();
         g_editor.HubMessage.clear();
+        LoadScriptFieldManifest();
         ResetUndoHistory();
         Jevaing::Internal::Logger::Info("Opened project: " + config.Name);
         return true;
@@ -1584,6 +1735,8 @@ namespace
             Jevaing::Internal::Logger::Error(g_editor.PlayMessage);
             return;
         }
+
+        RunScriptFieldManifestDump(executable);
 
         const std::wstring file = executable.wstring();
         std::wstring command = L"\"" + file + L"\"";
@@ -2892,6 +3045,83 @@ namespace
                         entity->Scripts[index]);
                 ImGui::SameLine();
                 const bool remove = ImGui::SmallButton("Remove");
+
+                // Script properties (0.0.15): Unity-style public fields
+                // shown in the Inspector, read from the manifest a Play
+                // build wrote out (the editor process itself never has
+                // this script's JEVAING_FIELD reflection compiled in).
+                std::vector<const ScriptFieldManifestEntry*> fields;
+                for (const ScriptFieldManifestEntry& field : g_editor.ScriptFieldManifest)
+                    if (field.ScriptPath == entity->Scripts[index]) fields.push_back(&field);
+                if (fields.empty())
+                {
+                    TextDisabledWrapped(
+                        "No known fields yet. Press Play once with this script attached "
+                        "to let the editor learn its JEVAING_FIELD fields.");
+                }
+                else
+                {
+                    ImGui::Indent();
+                    for (const ScriptFieldManifestEntry* field : fields)
+                    {
+                        auto overrideIt = std::find_if(entity->ScriptFieldValues.begin(),
+                            entity->ScriptFieldValues.end(),
+                            [&](const Jevaing::ScriptFieldValue& value)
+                            {
+                                return value.ScriptPath == entity->Scripts[index] &&
+                                    value.FieldName == field->FieldName;
+                            });
+                        const std::string currentText = overrideIt != entity->ScriptFieldValues.end()
+                            ? overrideIt->Value : field->DefaultValue;
+
+                        bool changed = false;
+                        std::string newValue = currentText;
+                        ImGui::PushID(field->FieldName.c_str());
+                        switch (field->Type)
+                        {
+                            case Jevaing::ScriptFieldType::Float:
+                            {
+                                float value = std::strtof(currentText.c_str(), nullptr);
+                                if (ImGui::DragFloat(field->FieldName.c_str(), &value, 0.05f))
+                                {
+                                    newValue = std::to_string(value);
+                                    changed = true;
+                                }
+                                break;
+                            }
+                            case Jevaing::ScriptFieldType::Int:
+                            {
+                                int value = std::atoi(currentText.c_str());
+                                if (ImGui::DragInt(field->FieldName.c_str(), &value))
+                                {
+                                    newValue = std::to_string(value);
+                                    changed = true;
+                                }
+                                break;
+                            }
+                            case Jevaing::ScriptFieldType::Bool:
+                            {
+                                bool value = (currentText == "true" || currentText == "1");
+                                if (ImGui::Checkbox(field->FieldName.c_str(), &value))
+                                {
+                                    newValue = value ? "true" : "false";
+                                    changed = true;
+                                }
+                                break;
+                            }
+                        }
+                        ImGui::PopID();
+                        if (changed)
+                        {
+                            if (overrideIt != entity->ScriptFieldValues.end()) overrideIt->Value = newValue;
+                            else entity->ScriptFieldValues.push_back(
+                                { entity->Scripts[index], field->FieldName, newValue });
+                            MarkSceneChanged();
+                        }
+                    }
+                    ImGui::Unindent();
+                }
+
                 ImGui::PopID();
                 if (remove)
                 {

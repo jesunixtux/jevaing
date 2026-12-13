@@ -1399,6 +1399,54 @@ namespace Jevaing::Internal
             return ReportTest(true, "Xbox target environment detection completed without requiring hardware") ? 0 : 2;
         }
 
+        // Writes a script-field reflection manifest and exits immediately,
+        // never creating a window: for each requested project-relative
+        // script path, looks up its JEVAING_FIELD descriptors (only
+        // resolvable inside a process that actually has that script
+        // compiled in, i.e. this one) and a freshly constructed instance's
+        // default values, and writes them as plain text lines. Called by
+        // the editor against its own just-compiled, already-trusted Play
+        // build, never executed by the editor process itself.
+        int RunDumpScriptFields(const std::string& outputPath, const std::string& scriptPathsSemicolon)
+        {
+            std::vector<std::string> scriptPaths;
+            std::size_t start = 0;
+            while (start <= scriptPathsSemicolon.size())
+            {
+                const std::size_t separator = scriptPathsSemicolon.find(';', start);
+                const std::string piece = scriptPathsSemicolon.substr(
+                    start, separator == std::string::npos ? std::string::npos : separator - start);
+                if (!piece.empty()) scriptPaths.push_back(piece);
+                if (separator == std::string::npos) break;
+                start = separator + 1;
+            }
+
+            std::ofstream out(outputPath, std::ios::binary);
+            if (!out)
+            {
+                Logger::Error("Could not write script field manifest to " + outputPath);
+                return 2;
+            }
+
+            for (const std::string& scriptPath : scriptPaths)
+            {
+                const std::vector<BehaviourFactory> factories = FindBehaviourFactories(scriptPath);
+                const std::vector<ScriptFieldDescriptor> fields = FindBehaviourFields(scriptPath);
+                if (factories.empty() || !factories.front() || fields.empty()) continue;
+                const std::unique_ptr<Behaviour> instance = factories.front()();
+                for (const ScriptFieldDescriptor& field : fields)
+                {
+                    const char* typeName = field.Type == ScriptFieldType::Float ? "float" :
+                        field.Type == ScriptFieldType::Int ? "int" : "bool";
+                    const std::string defaultValue = instance ? field.GetAsString(*instance) : std::string();
+                    out << "field=" << scriptPath << "|" << field.Name << "|" << typeName << "|"
+                        << defaultValue << "\n";
+                }
+            }
+            Logger::Info("Wrote script field manifest: " + outputPath);
+            return 0;
+        }
+
         int RunSelfTests()
         {
             Logger::Info("Running Jevaing self-tests...");
@@ -1686,6 +1734,11 @@ namespace Jevaing::Internal
         if (options.SelfTest)
         {
             return RunSelfTests();
+        }
+
+        if (options.DumpScriptFields)
+        {
+            return RunDumpScriptFields(options.DumpScriptFieldsOutputPath, options.DumpScriptFieldsPaths);
         }
 
         if (options.AssetInfo)

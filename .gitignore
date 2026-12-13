@@ -17,6 +17,8 @@
 
 # Generated game project builds (any depth).
 **/.jevaing-build/
+**/.jevaing-play/
+**/.jevaing-script-fields.manifest
 **/Builds/
 **/CMakeFiles/
 **/CMakeCache.txt

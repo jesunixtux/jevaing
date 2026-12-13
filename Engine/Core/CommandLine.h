@@ -69,6 +69,14 @@ namespace Jevaing::Internal
         std::string ModelTestPath;
         std::string AssetInfoPath;
         std::string ProjectTestPath;
+        // Writes a script-field reflection manifest and exits, without ever
+        // opening a window: run by the editor against its own just-compiled
+        // Play/Build executable (already trusted) so the Inspector can learn
+        // a script's JEVAING_FIELD fields without executing project code
+        // inside the editor process itself.
+        bool DumpScriptFields = false;
+        std::string DumpScriptFieldsOutputPath;
+        std::string DumpScriptFieldsPaths; // semicolon-separated project-relative paths
     };
 
     bool ParseCommandLine(
