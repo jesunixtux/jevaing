@@ -38,6 +38,7 @@ namespace Jevaing::Platform
         HWND m_window = nullptr;
         const wchar_t* m_className = L"JevaingWindowClass";
         bool m_classRegistered = false;
+        HICON m_icon = nullptr;
     };
 }
 

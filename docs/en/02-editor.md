@@ -50,6 +50,18 @@ edited in degrees (scenes store radians). **Quick physics 2D… / 3D…** add co
 combinations (static ground, dynamic body + collider). **Physics checks** warns
 about setups that will not behave as expected.
 
+### Visual collider editing
+
+Box/Circle Collider 2D and Box/Sphere/Capsule Collider 3D have an **Edit
+Collider** checkbox. While it is on, Scene View draws yellow drag handles on
+top of the collider wireframe: dragging a box edge/face resizes it on that
+axis while the opposite edge/face stays put (like Unity); dragging the radius
+handle resizes a circle/sphere/capsule uniformly; the white handle at the
+centre drags the Offset. Handles respect the entity's rotation and scale.
+Each collider also has **Reset** (defaults) and, for 2D shapes, **Fit to
+Sprite** (matches the entity's Sprite Renderer size). Sizes never go below a
+small minimum, so a collider cannot be dragged to zero or negative.
+
 ## Scripts
 
 1. In **Project**, select a folder and use **Create + → C++ Script**. Name it
@@ -91,6 +103,35 @@ several scripts to one object.
 - Right-click: Open, Show in Explorer, Copy Relative Path, Create, Rename (F2),
   Duplicate (Ctrl+D), Delete (Del, goes to the Recycle Bin).
 - Renaming a script updates the references in the open scene.
+
+## Real rendering in the Game panel
+
+The **Game** panel's Edit/Simulate-mode preview now renders with the real
+DirectX 11 pipeline (an offscreen render target), calling the exact same
+`Scene::Render` the compiled game calls — sprites, 3D meshes, lighting,
+skybox and UI all look exactly like Play. Only Scene View (camera
+navigation, gizmos) still uses the lighter editor preview renderer described
+below.
+
+## Project Settings
+
+**Window menu → Project Settings** sets the game's identity (name, studio,
+version, description, product ID) and window behaviour (initial resolution,
+fullscreen, resizable). **Browse...** under Icon converts any PNG/BMP/JPG/ICO
+into a multi-size `.ico` stored at `Assets/Icon/icon.ico` inside *this*
+project; it never changes the editor's own icon. The icon then shows in the
+Play window's title bar/taskbar and is embedded into exported executables.
+Press **Save Project Settings** to write these to `jevaing.project`.
+
+## Undo and Redo
+
+**Ctrl+Z** undoes, **Ctrl+Y** or **Ctrl+Shift+Z** redoes (also under **Edit**).
+Undo/Redo covers scene edits: creating/deleting GameObjects, transforms,
+component add/remove, collider editing, reparenting, renames and other
+Inspector field edits. A whole slider/gizmo/collider drag held across many
+frames is still a single Undo, not one per frame. It only applies to the Edit
+Scene; Play/Simulate keep their own separate history (Stop already restores
+the Edit Scene). Opening another project or scene clears the history.
 
 ## Build Settings
 

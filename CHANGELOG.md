@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+- The editor's **Game** panel now renders its Edit/Simulate-mode preview
+  with the real DirectX 11 pipeline instead of the old ImDrawList-based
+  fake renderer: an offscreen render target sharing the editor's own D3D11
+  device, driven by the exact same `Scene::Render(Graphics2D&)` /
+  `Scene::Render(Graphics3D&)` calls the compiled game makes, so sprites,
+  3D meshes, lighting, skybox and UI now look pixel-for-pixel like Play
+  instead of a crude approximation. Added `D3D11Renderer::InitializeOffscreen`
+  /`ResizeOffscreen`/`GetColorTextureView` (borrows and `AddRef`s the
+  caller's device/context instead of creating its own, so it is safe to
+  share with Dear ImGui's own D3D11 backend). Falls back to the previous
+  preview renderer only if the offscreen target cannot be created. Scene
+  View (free camera navigation, transform/collider gizmos) still uses the
+  lighter editor preview, unaffected by this change. Verified visually
+  (2D menu scene and a 3D arena) and by rerunning every existing editor
+  smoke test (`--smoke-play`, `--smoke-play-cancel`, `--smoke-simulate`,
+  `--smoke-undo`), all still PASS with the real renderer now running every
+  preview frame.
+- Show the project's custom icon (from Project Settings) in the editor UI
+  itself: a preview in Project Settings, and next to each entry in the
+  Project Browser's Recent Projects list. Added a real `.ico` reader
+  (`IconTool::ReadIcoPreviewRgba`, decodes the format `ConvertImageToIco`
+  writes) since stb_image cannot read `.ico` containers; round-trip (write
+  then read back) is covered by `--icon-tool-test`.
+- Built-in UI/`OnGUI` text (`DrawText2D`/`MeasureText2D`) now decodes UTF-8
+  and renders Spanish accented letters (á é í ó ú ü ñ, uppercase too) and ¿ ¡
+  as their own 5×7 glyphs, instead of silently dropping them; any other
+  non-ASCII character renders as `?` instead of corrupting layout. Fixes a
+  real bug, not just a missing feature: text containing multi-byte UTF-8
+  characters previously misaligned every character after them, since the
+  font indexed by raw byte instead of by decoded codepoint. Covered by two
+  new `--self-test` checks. Full TrueType/Unicode font import remains future
+  work; see `docs/en/17-limitations.md`.
+- Add editor Undo/Redo (Ctrl+Z, Ctrl+Y/Ctrl+Shift+Z, Edit menu): whole-scene
+  snapshot history scoped to the Edit Scene only (Play/Simulate keep their
+  own separate restore-on-Stop, untouched). One history entry is pushed per
+  activity burst: a held ImGui widget, the Transform gizmo or a collider
+  handle keeps accumulating into the same pending entry until released, so a
+  multi-second drag is one Undo, not hundreds. Covers entity create/delete,
+  transforms, component add/remove, collider edits, reparenting, renames and
+  other scene field edits uniformly, since they all funnel through the same
+  Edit Scene. History resets when a project/scene is opened or closed.
+  Verified end-to-end (not just compiled) by the new
+  `JevaingEditor --smoke-undo` mode, which creates an entity through the real
+  code path, lets the real per-frame system capture it, then drives real
+  Undo/Redo and checks the entity actually disappears and reappears.
+- Add visual collider editing in Scene View: Box/Circle Collider 2D and
+  Box/Sphere/Capsule Collider 3D get an "Edit Collider" toggle in the
+  Inspector; drag handles resize a box edge/face while keeping the opposite
+  one fixed (same formula on every axis: the centre shifts by half the drag
+  and the size changes by the full amount, clamped to a small minimum),
+  resize circle/sphere/capsule radii and capsule height uniformly, and drag
+  a centre handle to move Offset; handles respect entity rotation/scale and
+  never produce a zero/negative size. Added "Reset" and (2D) "Fit to Sprite"
+  buttons. The resize math is covered directly, independent of mouse/camera
+  simulation, by `JevaingEditor --collider-math-test`.
+- Add Project Settings (Unity-style): Game Name, Studio/Developer, Version,
+  Description, Product ID, a custom window icon, initial resolution,
+  fullscreen, and resizable, editable from a new "Project Settings" editor
+  panel and persisted in `jevaing.project`.
+- Add a real PNG/BMP/JPG-to-`.ico` converter (`Engine/Build/IconTool.*`,
+  multi-size 16/32/48/64/128/256, alpha-preserving) used by Project Settings;
+  the icon is always copied into the project's own `Assets/Icon/icon.ico`, so
+  it never aliases the source file picked by the user.
+- The chosen icon now shows on the Play window (title bar + taskbar, via
+  `WindowsWindow`) and is embedded as a real Win32 resource (icon +
+  VERSIONINFO: company/description/version/product name) into exported game
+  executables (`Engine/Build/BuildSystem.cpp`), verified end-to-end by
+  `--icon-build-test` (builds a project with an icon and confirms the
+  resulting `.exe` has an embedded icon via `ExtractIconEx`). Changing a
+  game's icon never touches the editor's own `JevaingEditor.exe` icon.
+  `GameConfig`/`RunProject` also gained `Fullscreen`/`Resizable`/`IconPath`,
+  so a game's window honours Project Settings even without editing
+  `Game.cpp`.
 - Security fix: pressing Play no longer silently grants the opened project's
   CMake build scripts full trust. The first Play of a session now shows an
   explicit "Trust This Project?" confirmation; the Build Settings "Trust"

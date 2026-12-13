@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="180"
+   height="180"
+   viewBox="0 0 180 180"
+   version="1.1"
+   id="svg1"
+   inkscape:version="1.4.4 (dcaf3e7, 2026-05-05)"
+   sodipodi:docname="jevain-icon.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#505050"
+     bordercolor="#ffffff"
+     borderopacity="1"
+     inkscape:showpageshadow="0"
+     inkscape:pageopacity="0"
+     inkscape:pagecheckerboard="1"
+     inkscape:deskcolor="#505050"
+     inkscape:document-units="px"
+     inkscape:zoom="4.4833333"
+     inkscape:cx="90"
+     inkscape:cy="54.312268"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="-8"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1" />
+  <defs
+     id="defs1" />
+  <g
+     inkscape:label="Capa 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <rect
+       style="fill:#000000;stroke-width:0.909667"
+       id="rect1"
+       width="95.306915"
+       height="91.795532"
+       x="31.003717"
+       y="28.550186"
+       ry="4.2089653" />
+    <rect
+       style="fill:#ffffff;stroke-width:0.877122"
+       id="rect1-1"
+       width="91.609657"
+       height="88.789139"
+       x="32.828381"
+       y="30.130219"
+       ry="4.0711169" />
+    <rect
+       style="fill:#000000;stroke-width:0.909667"
+       id="rect1-2"
+       width="95.306915"
+       height="91.795532"
+       x="55.176361"
+       y="51.219341"
+       ry="4.2089653" />
+    <rect
+       style="fill:#ffffff;stroke-width:0.877122"
+       id="rect1-1-7"
+       width="91.609657"
+       height="88.789139"
+       x="57.001026"
+       y="52.79937"
+       ry="4.0711169" />
+    <path
+       style="fill:#4d4d4d"
+       d="m 60.892193,111.07807 15.390335,-46.171007 1.561338,9.591078 8.921933,-1.115241 -1.115241,46.84015 -18.066915,14.05204 0.223048,-8.69888 5.799257,-4.90707 2.67658,-7.58364 3.345725,-33.011151 -6.468402,1.33829 -9.368029,27.657991 z"
+       id="path2" />
+    <path
+       style="fill:#4d4d4d"
+       d="m 97.472119,76.505576 c 0.446097,-0.892193 10.706321,-11.152416 10.706321,-10.260223 0,0.892193 7.36059,32.342008 7.36059,32.342008 l 5.79926,-6.022305 6.69145,-23.197026 9.14498,48.62454 -19.8513,10.03717 -10.03717,-6.9145 -6.46841,-29.888474 z"
+       id="path3" />
+    <path
+       style="fill:#4d4d4d"
+       d="M 50.855019,30.334572 51.301115,59.553903 33.234201,57.769517 33.680297,33.457249 Z"
+       id="path4" />
+    <path
+       style="fill:#4d4d4d"
+       d="M 59.330855,48.178439 81.189591,36.802974 92.565056,47.509294 Z"
+       id="path5" />
+    <path
+       style="fill:#4d4d4d"
+       d="m 37.918216,111.97026 3.568773,-33.011152 10.260223,26.542752 -6.914498,-0.4461 1.784386,-6.022303 -2.007435,-7.806691 -1.561338,6.022305 1.784387,10.037179 z"
+       id="path6" />
+  </g>
+</svg>

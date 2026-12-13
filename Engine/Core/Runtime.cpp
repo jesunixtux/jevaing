@@ -597,11 +597,10 @@ namespace Jevaing
             return {};
         }
 
-        std::string ReadProjectName(const std::string& projectFile)
+        bool ReadProjectConfig(const std::string& projectFile, ProjectConfig& out)
         {
-            ProjectConfig config;
             std::string error;
-            return Project::Load(projectFile, config, error) ? config.Name : std::string{};
+            return Project::Load(projectFile, out, error);
         }
     }
 
@@ -612,10 +611,27 @@ namespace Jevaing
         {
             std::error_code ec;
             fs::current_path(fs::path(projectFile).parent_path(), ec);
-            if (config.Title.empty() || config.Title == "Jevaing")
+            ProjectConfig project;
+            if (ReadProjectConfig(projectFile, project))
             {
-                const std::string name = ReadProjectName(projectFile);
-                if (!name.empty()) config.Title = name;
+                // Only fill in values the caller left at GameConfig's
+                // defaults; an explicit Game.cpp GameConfig always wins.
+                const GameConfig defaults;
+                if (config.Title.empty() || config.Title == defaults.Title)
+                {
+                    const std::string name = project.GetEffectiveProductName();
+                    if (!name.empty()) config.Title = name;
+                }
+                if (config.Width == defaults.Width) config.Width = project.DefaultWidth;
+                if (config.Height == defaults.Height) config.Height = project.DefaultHeight;
+                if (config.Fullscreen == defaults.Fullscreen) config.Fullscreen = project.Fullscreen;
+                if (config.Resizable == defaults.Resizable) config.Resizable = project.Resizable;
+                if (config.IconPath.empty() && !project.IconPath.empty())
+                {
+                    std::string resolved, iconError;
+                    if (Project::ResolvePathChecked(project, project.IconPath, resolved, iconError))
+                        config.IconPath = resolved;
+                }
             }
         }
         config.QuitOnEscape = false;

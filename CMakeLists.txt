@@ -157,6 +157,7 @@ add_library(JevaingEngine STATIC
     Engine/Audio/Audio.cpp
     Engine/Audio/StbVorbis.c
     Engine/Build/BuildSystem.cpp
+    Engine/Build/IconTool.cpp
     Engine/Core/AssetManager.cpp
     Engine/Core/Behaviour.cpp
     Engine/Core/Runtime.cpp
@@ -197,6 +198,7 @@ if(WIN32)
         PRIVATE
             user32
             gdi32
+            shell32
             d3d11
             dxgi
             d3dcompiler

@@ -51,6 +51,19 @@ rotación se edita en grados (las escenas guardan radianes). **Quick physics
 2D… / 3D…** añade combinaciones habituales (suelo estático, cuerpo dinámico +
 collider). **Physics checks** avisa de configuraciones que no funcionarán como esperas.
 
+### Edición visual de colliders
+
+Box/Circle Collider 2D y Box/Sphere/Capsule Collider 3D tienen una casilla
+**Edit Collider**. Mientras está activa, Scene View dibuja puntos de control
+amarillos sobre el wireframe del collider: arrastrar una cara/arista de una
+caja la redimensiona en ese eje manteniendo fija la cara opuesta (como en
+Unity); arrastrar el punto de radio redimensiona un círculo/esfera/cápsula de
+forma uniforme; el punto blanco del centro arrastra el Offset. Los puntos
+respetan la rotación y la escala de la entidad. Cada collider tiene también
+**Reset** (valores por defecto) y, en 2D, **Fit to Sprite** (ajusta al tamaño
+del Sprite Renderer). El tamaño nunca baja de un mínimo, así que no se puede
+arrastrar un collider hasta cero o un valor negativo.
+
 ## Scripts
 
 1. En **Project**, selecciona una carpeta y usa **Create + → C++ Script**. Ponle
@@ -93,6 +106,37 @@ instancia) y varios scripts a un mismo objeto.
   Duplicate (Ctrl+D), Delete (Supr, va a la Papelera).
 - Doble clic en un `.scene` lo abre en el editor.
 - Renombrar un script actualiza sus referencias en la escena abierta.
+
+## Renderizado real en el panel Game
+
+La previsualización del panel **Game** en modo Edit/Simulate ahora se dibuja
+con el pipeline real de DirectX 11 (un render target fuera de pantalla),
+llamando exactamente al mismo `Scene::Render` que usa el juego compilado:
+sprites, mallas 3D, iluminación, cielo e interfaz se ven igual que en Play.
+Solo Scene View (navegación de cámara, gizmos) sigue usando el renderizador
+de previsualización más ligero descrito abajo.
+
+## Project Settings
+
+**Menú Windows → Project Settings** configura la identidad del juego
+(nombre, estudio, versión, descripción, product ID) y el comportamiento de la
+ventana (resolución inicial, pantalla completa, redimensionable). **Browse...**
+en Icon convierte cualquier PNG/BMP/JPG/ICO en un `.ico` multi-tamaño guardado
+en `Assets/Icon/icon.ico` de este proyecto; nunca cambia el icono del propio
+editor. Ese icono aparece en la ventana de Play (barra de título y barra de
+tareas) y se incrusta en los ejecutables exportados. Pulsa **Save Project
+Settings** para guardarlo en `jevaing.project`.
+
+## Deshacer y rehacer
+
+**Ctrl+Z** deshace, **Ctrl+Y** o **Ctrl+Shift+Z** rehace (también en **Edit**).
+Cubre ediciones de escena: crear/eliminar GameObjects, transformaciones,
+añadir/eliminar componentes, edición de colliders, reparentado, renombrados y
+otros campos del Inspector. Un arrastre de slider/gizmo/collider mantenido
+durante muchos fotogramas sigue siendo un único Deshacer, no uno por
+fotograma. Solo afecta a la escena de edición; Play/Simulate tienen su propio
+historial separado (Stop ya restaura la escena de edición). Abrir otro
+proyecto o escena borra el historial.
 
 ## Build Settings
 

@@ -57,6 +57,8 @@ namespace Jevaing::Internal
         bool BuildCancelTest = false;
         bool WindowsBuildTest = false;
         bool XboxBuildEnvironmentTest = false;
+        bool IconToolTest = false;
+        bool IconBuildTest = false;
         bool RuntimeTest = false;
         bool HasFrameLimit = false;
         std::uint64_t FrameLimit = 0;

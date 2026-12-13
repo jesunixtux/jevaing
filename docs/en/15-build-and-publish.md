@@ -1,5 +1,12 @@
 # 15. Build and publish
 
+## Icon and version metadata
+
+Set a custom icon, product name, studio and version in **Project Settings**
+(see [02-editor.md](02-editor.md)) before building. They are embedded as a
+real Win32 resource: the icon shows in the taskbar/title bar and Explorer,
+and the metadata shows in the exe's Properties → Details tab.
+
 ## From the editor
 
 1. **Build Settings**: tick the scenes to include, pick the startup scene and an

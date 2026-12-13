@@ -137,6 +137,12 @@ namespace Jevaing::Platform
             UnregisterClassW(m_className, m_instance);
             m_classRegistered = false;
         }
+
+        if (m_icon)
+        {
+            DestroyIcon(m_icon);
+            m_icon = nullptr;
+        }
     }
 
     bool WindowsWindow::Initialize(const Internal::WindowConfig& config)
@@ -153,6 +159,14 @@ namespace Jevaing::Platform
             return false;
         }
 
+        if (!config.IconPath.empty())
+        {
+            const std::wstring iconPath = Utf8ToWide(config.IconPath);
+            if (!iconPath.empty())
+                m_icon = static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON,
+                    0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE));
+        }
+
         WNDCLASSW windowClass = {};
         windowClass.style = CS_HREDRAW | CS_VREDRAW;
         windowClass.lpfnWndProc = WindowProc;
@@ -160,6 +174,7 @@ namespace Jevaing::Platform
         windowClass.lpszClassName = m_className;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         windowClass.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        windowClass.hIcon = m_icon;
 
         if (!RegisterClassW(&windowClass))
         {
@@ -173,24 +188,45 @@ namespace Jevaing::Platform
             m_classRegistered = true;
         }
 
-        RECT windowRect = { 0, 0, config.Width, config.Height };
+        // Borderless fullscreen covering the primary monitor; otherwise a
+        // normal window, resizable only when the project allows it.
+        const DWORD windowStyle = config.Fullscreen
+            ? (WS_POPUP | WS_VISIBLE)
+            : (config.Resizable ? WS_OVERLAPPEDWINDOW
+                                 : (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX)));
 
-        if (!AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE))
+        int windowWidth = config.Width;
+        int windowHeight = config.Height;
+        int windowX = CW_USEDEFAULT;
+        int windowY = CW_USEDEFAULT;
+
+        if (config.Fullscreen)
         {
-            return false;
+            windowWidth = GetSystemMetrics(SM_CXSCREEN);
+            windowHeight = GetSystemMetrics(SM_CYSCREEN);
+            windowX = 0;
+            windowY = 0;
+        }
+        else
+        {
+            RECT windowRect = { 0, 0, config.Width, config.Height };
+            if (!AdjustWindowRect(&windowRect, windowStyle, FALSE))
+            {
+                return false;
+            }
+            windowWidth = windowRect.right - windowRect.left;
+            windowHeight = windowRect.bottom - windowRect.top;
         }
 
-        const int windowWidth = windowRect.right - windowRect.left;
-        const int windowHeight = windowRect.bottom - windowRect.top;
         const wchar_t* windowTitle = title.empty() ? L"Jevaing" : title.c_str();
 
         m_window = CreateWindowExW(
             0,
             m_className,
             windowTitle,
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            windowStyle,
+            windowX,
+            windowY,
             windowWidth,
             windowHeight,
             nullptr,
@@ -198,6 +234,12 @@ namespace Jevaing::Platform
             m_instance,
             nullptr
         );
+
+        if (m_window && m_icon)
+        {
+            SendMessageW(m_window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(m_icon));
+            SendMessageW(m_window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(m_icon));
+        }
 
         return m_window != nullptr;
     }

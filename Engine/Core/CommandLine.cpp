@@ -223,6 +223,14 @@ namespace Jevaing::Internal
             {
                 options.ComponentRoundTripTest = true;
             }
+            else if (argument == "--icon-tool-test")
+            {
+                options.IconToolTest = true;
+            }
+            else if (argument == "--icon-build-test")
+            {
+                options.IconBuildTest = true;
+            }
             else if (argument == "--gameplay-api-test")
             {
                 options.GameplayApiTest = true;
@@ -358,6 +366,8 @@ namespace Jevaing::Internal
             << "  --editor-scene-roundtrip-test Validate editor Scene save/load behavior.\n"
             << "  --playmode-restore-test    Validate Play/Stop restores edit transforms.\n"
             << "  --component-validation-test Validate Inspector physics/script checks.\n"
+            << "  --icon-tool-test         Validate PNG/BMP-to-ICO conversion.\n"
+            << "  --icon-build-test        Build a project with an icon and verify it embeds.\n"
             << "  --component-roundtrip-test Save/load every physics and UI component field.\n"
             << "  --gameplay-api-test        Validate Behaviours, Instantiate, prefabs, PlayerPrefs and audio decoding.\n"
             << "  --build-cancel-test        Validate hidden, captured and cancellable build processes.\n"

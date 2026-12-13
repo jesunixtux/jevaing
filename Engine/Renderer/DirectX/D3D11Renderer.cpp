@@ -590,6 +590,113 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         return true;
     }
 
+    bool D3D11Renderer::InitializeOffscreen(ID3D11Device* device, ID3D11DeviceContext* context,
+        int width, int height)
+    {
+        if (!device || !context || width <= 0 || height <= 0)
+        {
+            return false;
+        }
+
+        // Borrowed, not created: AddRef our own reference so ReleaseResources
+        // can Release() it unconditionally without touching the caller's.
+        device->AddRef();
+        context->AddRef();
+        m_device = device;
+        m_context = context;
+
+        if (!Create2DPipeline())
+        {
+            ReleaseResources();
+            return false;
+        }
+
+        if (!CreateOffscreenRenderTarget(width, height))
+        {
+            ReleaseResources();
+            return false;
+        }
+
+        Logger::Info("DirectX 11 offscreen render target initialized.");
+        return true;
+    }
+
+    bool D3D11Renderer::CreateOffscreenRenderTarget(int width, int height)
+    {
+        if (!m_device || width <= 0 || height <= 0)
+        {
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC textureDesc = {};
+        textureDesc.Width = static_cast<UINT>(width);
+        textureDesc.Height = static_cast<UINT>(height);
+        textureDesc.MipLevels = 1;
+        textureDesc.ArraySize = 1;
+        textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        textureDesc.SampleDesc.Count = 1;
+        textureDesc.Usage = D3D11_USAGE_DEFAULT;
+        textureDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+        if (FAILED(m_device->CreateTexture2D(&textureDesc, nullptr, &m_offscreenColorTexture)) ||
+            !m_offscreenColorTexture)
+        {
+            Logger::Error("DirectX 11 failed to create the offscreen colour texture.");
+            return false;
+        }
+
+        if (FAILED(m_device->CreateRenderTargetView(m_offscreenColorTexture, nullptr, &m_renderTargetView)) ||
+            !m_renderTargetView)
+        {
+            Logger::Error("DirectX 11 failed to create the offscreen render target view.");
+            return false;
+        }
+
+        if (FAILED(m_device->CreateShaderResourceView(m_offscreenColorTexture, nullptr, &m_offscreenColorView)) ||
+            !m_offscreenColorView)
+        {
+            Logger::Error("DirectX 11 failed to create the offscreen shader resource view.");
+            return false;
+        }
+
+        if (!CreateDepthBuffer(width, height))
+        {
+            return false;
+        }
+
+        m_viewport.TopLeftX = 0.0f;
+        m_viewport.TopLeftY = 0.0f;
+        m_viewport.Width = static_cast<float>(width);
+        m_viewport.Height = static_cast<float>(height);
+        m_viewport.MinDepth = 0.0f;
+        m_viewport.MaxDepth = 1.0f;
+
+        return true;
+    }
+
+    bool D3D11Renderer::ResizeOffscreen(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return true;
+        }
+
+        if (!m_device || !m_context)
+        {
+            return false;
+        }
+
+        m_context->OMSetRenderTargets(0, nullptr, nullptr);
+
+        if (m_renderTargetView) { m_renderTargetView->Release(); m_renderTargetView = nullptr; }
+        if (m_offscreenColorView) { m_offscreenColorView->Release(); m_offscreenColorView = nullptr; }
+        if (m_offscreenColorTexture) { m_offscreenColorTexture->Release(); m_offscreenColorTexture = nullptr; }
+        if (m_depthStencilView) { m_depthStencilView->Release(); m_depthStencilView = nullptr; }
+        if (m_depthStencilTexture) { m_depthStencilTexture->Release(); m_depthStencilTexture = nullptr; }
+
+        return CreateOffscreenRenderTarget(width, height);
+    }
+
     bool D3D11Renderer::CreateDepthBuffer(int width, int height)
     {
         if (!m_device || width <= 0 || height <= 0)
@@ -1805,6 +1912,18 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         {
             m_renderTargetView->Release();
             m_renderTargetView = nullptr;
+        }
+
+        if (m_offscreenColorView)
+        {
+            m_offscreenColorView->Release();
+            m_offscreenColorView = nullptr;
+        }
+
+        if (m_offscreenColorTexture)
+        {
+            m_offscreenColorTexture->Release();
+            m_offscreenColorTexture = nullptr;
         }
 
         if (m_swapChain)

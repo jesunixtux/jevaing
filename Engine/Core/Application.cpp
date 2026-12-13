@@ -23,7 +23,15 @@
 #include "Timer.h"
 #include "Window.h"
 #include "../Build/BuildSystem.h"
+#include "../Build/IconTool.h"
 #include "../Renderer/Renderer.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace Jevaing::Internal
 {
@@ -870,6 +878,96 @@ namespace Jevaing::Internal
                 passed ? "Inspector physics and script validation reports invalid setups" : error) ? 0 : 2;
         }
 
+        int RunIconToolTest()
+        {
+            std::string error;
+            const bool passed = Internal::IconToolRoundTripTest(error);
+            return ReportTest(passed, passed ? "Icon converter produces a valid multi-size .ico" : error) ? 0 : 2;
+        }
+
+        int RunIconBuildTest()
+        {
+            const std::filesystem::path tempRoot =
+                std::filesystem::temp_directory_path() /
+                ("jevaing-icon-build-test-" + std::to_string(
+                    std::chrono::steady_clock::now().time_since_epoch().count()));
+            std::filesystem::create_directories(tempRoot);
+
+            std::string projectFile, error;
+            if (!CreateProjectFromTemplate("IconGame", tempRoot.string(), projectFile, error))
+                return ReportTest(false, error) ? 0 : 2;
+
+            ProjectConfig project;
+            if (!Project::Load(projectFile, project, error))
+                return ReportTest(false, error) ? 0 : 2;
+
+            const std::filesystem::path root(project.ProjectDirectory);
+            const std::filesystem::path sourceImage = root / "icon_source.bmp";
+            {
+                // A tiny uncompressed 32bpp BMP; stb_image decodes it directly.
+#pragma pack(push, 1)
+                struct { char Magic[2] = {'B','M'}; uint32_t FileSize = 0; uint16_t R1 = 0, R2 = 0; uint32_t DataOffset = 54; } fileHeader;
+                struct { uint32_t Size = 40; int32_t W = 4, H = 4; int16_t Planes = 1, Bpp = 32; uint32_t Comp = 0, ImgSize = 0, XPpm = 0, YPpm = 0, ClrUsed = 0, ClrImp = 0; } infoHeader;
+#pragma pack(pop)
+                std::vector<unsigned char> pixels(4 * 4 * 4, 200);
+                fileHeader.FileSize = static_cast<uint32_t>(sizeof(fileHeader) + sizeof(infoHeader) + pixels.size());
+                std::ofstream bmp(sourceImage, std::ios::binary | std::ios::trunc);
+                bmp.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
+                bmp.write(reinterpret_cast<const char*>(&infoHeader), sizeof(infoHeader));
+                bmp.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
+            }
+
+            const std::filesystem::path iconIco = root / "Assets" / "Icon" / "icon.ico";
+            if (!Internal::ConvertImageToIco(sourceImage.string(), iconIco.string(), error))
+                return ReportTest(false, error) ? 0 : 2;
+
+            project.IconPath = "Assets/Icon/icon.ico";
+            project.ProductName = "Icon Build Test Game";
+            project.CompanyName = "Jevaing Tests";
+            project.Version = "3.2.1";
+            if (!Project::Save(projectFile, project, error))
+                return ReportTest(false, error) ? 0 : 2;
+
+            BuildSettings settings;
+            settings.Target = BuildTarget::WindowsDesktopX64;
+#ifdef NDEBUG
+            settings.Configuration = BuildConfiguration::Release;
+#else
+            settings.Configuration = BuildConfiguration::Debug;
+#endif
+            settings.OutputDirectory = "Builds";
+            settings.StartupScene = project.StartupScene;
+            settings.ScenesInBuild.push_back(project.StartupScene);
+            settings.TrustProjectBuildScripts = true;
+
+            const BuildResult result = BuildWindowsDesktop(project, settings, false);
+            if (!result.Success)
+            {
+                for (const std::string& line : result.ErrorLines) Logger::Error(line);
+                std::error_code removeError;
+                std::filesystem::remove_all(tempRoot, removeError);
+                return ReportTest(false, result.Message) ? 0 : 2;
+            }
+
+#ifdef _WIN32
+            HICON largeIcon = nullptr, smallIcon = nullptr;
+            const std::wstring wideExePath(result.OutputPath.begin(), result.OutputPath.end());
+            const UINT iconCount = ExtractIconExW(wideExePath.c_str(), -1, nullptr, nullptr, 0);
+            const UINT extracted = ExtractIconExW(wideExePath.c_str(), 0, &largeIcon, &smallIcon, 1);
+            if (largeIcon) DestroyIcon(largeIcon);
+            if (smallIcon) DestroyIcon(smallIcon);
+            const bool hasIcon = iconCount > 0 && extracted > 0;
+#else
+            const bool hasIcon = false;
+#endif
+            std::error_code removeError;
+            std::filesystem::remove_all(tempRoot, removeError);
+
+            return ReportTest(hasIcon,
+                hasIcon ? "Exported game executable embeds the project's custom icon"
+                        : "Exported executable has no embedded icon resource") ? 0 : 2;
+        }
+
         int RunComponentRoundTripTest()
         {
             std::string error;
@@ -1168,6 +1266,19 @@ namespace Jevaing::Internal
             }
             std::filesystem::remove_all(safetyRoot);
 
+            // Built-in text font: accented UTF-8 characters (Spanish) must
+            // measure as one glyph each, not as their raw UTF-8 byte count,
+            // and must not collapse to the same width as plain ASCII of a
+            // different letter count.
+            success &= ReportTest(
+                MeasureText2D("ENANO", 1.0f) == MeasureText2D("ENA\xc3\x91O", 1.0f),
+                "Accented UTF-8 letters (n with tilde) measure as a single glyph"
+            );
+            success &= ReportTest(
+                MeasureText2D("A", 1.0f) < MeasureText2D("\xc3\x81\xc3\x89", 1.0f),
+                "Two accented letters measure wider than one plain letter"
+            );
+
             if (success)
             {
                 Logger::Info("Self-tests completed successfully.");
@@ -1373,6 +1484,16 @@ namespace Jevaing::Internal
         if (options.ComponentValidationTest)
         {
             return RunComponentValidationTest();
+        }
+
+        if (options.IconToolTest)
+        {
+            return RunIconToolTest();
+        }
+
+        if (options.IconBuildTest)
+        {
+            return RunIconBuildTest();
         }
 
         if (options.ComponentRoundTripTest)
@@ -1610,6 +1731,13 @@ namespace Jevaing::Internal
         windowConfig.Title = windowTitle;
         windowConfig.Width = windowWidth;
         windowConfig.Height = windowHeight;
+        windowConfig.Fullscreen = config && config->Fullscreen;
+        windowConfig.Resizable = !config || config->Resizable;
+        if (config && !config->IconPath.empty())
+        {
+            std::error_code iconError;
+            windowConfig.IconPath = std::filesystem::absolute(config->IconPath, iconError).string();
+        }
 
         std::unique_ptr<Window> window = Window::Create(windowConfig);
 

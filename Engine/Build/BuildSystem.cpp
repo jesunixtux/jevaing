@@ -1,4 +1,5 @@
 #include "BuildSystem.h"
+#include "IconTool.h"
 
 #include <Jevaing/Jevaing.h>
 
@@ -6,10 +7,12 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cwctype>
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -367,6 +370,101 @@ namespace Jevaing::Internal
             return configuration == BuildConfiguration::Release ? "Release" : "Debug";
         }
 
+        std::string RcEscape(const std::string& value)
+        {
+            std::string escaped;
+            for (char character : value)
+            {
+                if (character == '"' || character == '\\') escaped.push_back('\\');
+                escaped.push_back(character);
+            }
+            return escaped;
+        }
+
+        // "1.2.3" -> "1,2,3,0"; missing/invalid parts become 0.
+        std::string VersionToCommaQuad(const std::string& version)
+        {
+            int parts[4] = { 0, 0, 0, 0 };
+            std::size_t start = 0;
+            for (int index = 0; index < 4 && start <= version.size(); ++index)
+            {
+                const std::size_t dot = version.find('.', start);
+                const std::string piece = version.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+                if (!piece.empty()) parts[index] = piece.empty() ? 0 : (std::atoi(piece.c_str()) < 0 ? 0 : std::atoi(piece.c_str()));
+                if (dot == std::string::npos) break;
+                start = dot + 1;
+            }
+            return std::to_string(parts[0]) + "," + std::to_string(parts[1]) + "," +
+                std::to_string(parts[2]) + "," + std::to_string(parts[3]);
+        }
+
+        // Prepares an optional Windows resource (.rc) embedding the project's
+        // icon and version metadata into the exported/Play executable. Writes
+        // into buildDir so it never touches the project's own files. Returns
+        // an empty path (not an error) when the project has no icon set and
+        // no metadata to embed; the generated CMakeLists.txt treats a missing
+        // resource file as "nothing to embed".
+        fs::path PrepareGameResource(const ProjectConfig& project, const fs::path& buildDir, std::string& error)
+        {
+            error.clear();
+            const bool hasIcon = !project.IconPath.empty();
+            const bool hasMetadata = !project.CompanyName.empty() || !project.Description.empty() ||
+                !project.GetEffectiveProductName().empty();
+            if (!hasIcon && !hasMetadata) return {};
+
+            const fs::path resourceDir = buildDir / "resource";
+            std::error_code dirError;
+            fs::create_directories(resourceDir, dirError);
+            if (dirError)
+            {
+                error = "Cannot create resource directory: " + dirError.message();
+                return {};
+            }
+
+            fs::path iconIcoPath;
+            if (hasIcon)
+            {
+                std::string resolvedIcon, resolveError;
+                if (!Project::ResolvePathChecked(project, project.IconPath, resolvedIcon, resolveError))
+                {
+                    error = "Invalid project icon path: " + resolveError;
+                    return {};
+                }
+                iconIcoPath = resolvedIcon;
+                if (iconIcoPath.extension() != ".ico")
+                {
+                    // Defensive: Project Settings always saves a .ico, but a
+                    // hand-edited jevaing.project could point at a PNG.
+                    const fs::path converted = resourceDir / "icon.ico";
+                    if (!ConvertImageToIco(iconIcoPath.string(), converted.string(), error)) return {};
+                    iconIcoPath = converted;
+                }
+            }
+
+            std::ostringstream rc;
+            rc << "#include <winres.h>\n";
+            if (hasIcon)
+                rc << "IDI_ICON1 ICON \"" << RcEscape(iconIcoPath.generic_string()) << "\"\n";
+            rc << "VS_VERSION_INFO VERSIONINFO\n"
+               << "FILEVERSION " << VersionToCommaQuad(project.Version) << "\n"
+               << "PRODUCTVERSION " << VersionToCommaQuad(project.Version) << "\n"
+               << "FILEFLAGSMASK 0x3fL\nFILEFLAGS 0x0L\nFILEOS 0x40004L\nFILETYPE 0x1L\nFILESUBTYPE 0x0L\n"
+               << "BEGIN\n"
+               << "  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n"
+               << "      VALUE \"CompanyName\", \"" << RcEscape(project.CompanyName) << "\"\n"
+               << "      VALUE \"FileDescription\", \"" << RcEscape(project.Description) << "\"\n"
+               << "      VALUE \"FileVersion\", \"" << RcEscape(project.Version) << "\"\n"
+               << "      VALUE \"ProductName\", \"" << RcEscape(project.GetEffectiveProductName()) << "\"\n"
+               << "      VALUE \"ProductVersion\", \"" << RcEscape(project.Version) << "\"\n"
+               << "    END\n  END\n"
+               << "  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\n"
+               << "END\n";
+
+            const fs::path rcPath = resourceDir / "game.rc";
+            if (!WriteFile(rcPath, rc.str(), error)) return {};
+            return rcPath;
+        }
+
         bool CopyDirectory(const fs::path& source, const fs::path& destination, std::string& error)
         {
             std::error_code ec;
@@ -438,6 +536,11 @@ list(FILTER GAME_SOURCES EXCLUDE REGEX "[/\\\\](\\.jevaing-build|\\.jevaing-play
 add_executable(@NAME@ @DOLLAR@{GAME_SOURCES})
 target_include_directories(@NAME@ PRIVATE Source)
 target_link_libraries(@NAME@ PRIVATE JevaingEngine)
+# Set by the editor/BuildSystem when Project Settings has an icon or
+# version metadata to embed; harmless no-op otherwise.
+if(WIN32 AND DEFINED JEVAING_GAME_RESOURCE_RC AND EXISTS "@DOLLAR@{JEVAING_GAME_RESOURCE_RC}")
+    target_sources(@NAME@ PRIVATE "@DOLLAR@{JEVAING_GAME_RESOURCE_RC}")
+endif()
 set_target_properties(@NAME@ PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_DEBUG "@DOLLAR@{CMAKE_CURRENT_BINARY_DIR}/bin/Debug"
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "@DOLLAR@{CMAKE_CURRENT_BINARY_DIR}/bin/Release"
@@ -953,10 +1056,22 @@ JEVAING_BEHAVIOUR(PlayerController)
             if (!result.ErrorLines.empty())
                 result.Message += " First error: " + result.ErrorLines.front();
         };
+        std::string resourceError;
+        const fs::path gameResourceRc = PrepareGameResource(project, buildDir, resourceError);
+        if (!resourceError.empty())
+        {
+            result.Message = "Could not prepare game icon/version resource: " + resourceError;
+            return result;
+        }
+        std::vector<std::wstring> configureArgs = {L"cmake", L"-S", projectDir.wstring(), L"-B", buildDir.wstring(),
+            L"-DJEVAING_ENGINE_ROOT:PATH=" + engineRoot.wstring(),
+            // Always re-pass this (possibly empty) so a stale cache entry
+            // from a previous build never keeps embedding a removed icon.
+            L"-DJEVAING_GAME_RESOURCE_RC:FILEPATH=" + gameResourceRc.wstring()};
+
         DWORD exitCode = 0;
         setPhase(BuildPhase::Configuring);
-        if (!RunProcess({L"cmake", L"-S", projectDir.wstring(), L"-B", buildDir.wstring(),
-            L"-DJEVAING_ENGINE_ROOT:PATH=" + engineRoot.wstring()}, exitCode, INFINITE,
+        if (!RunProcess(configureArgs, exitCode, INFINITE,
             progress, &result.ErrorLines) || exitCode != 0)
         {
             if (canceled()) return result;

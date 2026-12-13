@@ -20,6 +20,7 @@
 #include <cstring>
 #include <chrono>
 #include <exception>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -38,6 +39,8 @@
 #include "imgui_impl_win32.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "../../Engine/Build/BuildSystem.h"
+#include "../../Engine/Build/IconTool.h"
+#include "../../Engine/Renderer/DirectX/D3D11Renderer.h"
 #include "../../Engine/Core/ComponentValidation.h"
 #include "../../Engine/Core/Logger.h"
 
@@ -94,6 +97,8 @@ namespace
         bool ShowProject = true;
         bool ShowConsole = true;
         bool ShowBuildSettings = true;
+        bool ShowProjectSettings = false;
+        std::string ProjectSettingsMessage;
         bool RequestUnsavedPopup = false;
         bool RequestPlayTrustPopup = false;
         std::string NewProjectName = "MyGame";
@@ -138,6 +143,17 @@ namespace
         Jevaing::Transform TransformDragStart = {};
         ImVec2 TransformDragMouse = {};
         bool TransformDragChanged = false;
+        // Visual collider editor (0.0.15): active only for the selected
+        // entity's collider, toggled from the Inspector "Edit Collider" button.
+        bool ColliderEditActive = false;
+        int ColliderEditHandle = 0;
+        Jevaing::EntityId ColliderDragEntity = Jevaing::InvalidEntityId;
+        ImVec2 ColliderDragMouse = {};
+        Jevaing::BoxCollider2DComponent ColliderDragBox2DStart;
+        Jevaing::CircleCollider2DComponent ColliderDragCircle2DStart;
+        Jevaing::BoxCollider3DComponent ColliderDragBox3DStart;
+        Jevaing::SphereCollider3DComponent ColliderDragSphere3DStart;
+        Jevaing::CapsuleCollider3DComponent ColliderDragCapsule3DStart;
         Jevaing::Internal::BuildSettings BuildSettings;
         std::vector<ConsoleEntry> Console;
         bool ShowInfoLogs = true;
@@ -178,6 +194,14 @@ namespace
 
     ID3D11Device* g_device = nullptr;
     ID3D11DeviceContext* g_context = nullptr;
+    // Real D3D11 offscreen renderer for the Game panel's Edit/Simulate-mode
+    // preview: the exact same Scene::Render() calls the compiled game makes,
+    // just targeting a texture instead of a window, so the preview is
+    // pixel-for-pixel what Play would show (Play itself already embeds the
+    // real game window and does not use this).
+    std::unique_ptr<Jevaing::Internal::D3D11Renderer> g_gamePreviewRenderer;
+    int g_gamePreviewWidth = 0;
+    int g_gamePreviewHeight = 0;
     IDXGISwapChain* g_swapChain = nullptr;
     ID3D11RenderTargetView* g_renderTargetView = nullptr;
     HWND g_hwnd = nullptr;
@@ -188,6 +212,7 @@ namespace
     };
     std::unordered_map<const Jevaing::Texture2D*, EditorTextureView> g_textureViews;
     std::unordered_map<std::string, std::shared_ptr<const Jevaing::Texture2D>> g_svgIcons;
+    std::unordered_map<std::string, std::shared_ptr<const Jevaing::Texture2D>> g_projectIconPreviews;
     ID3D11ShaderResourceView* GetEditorTextureView(
         const std::shared_ptr<const Jevaing::Texture2D>& texture);
     EditorState g_editor;
@@ -206,6 +231,7 @@ namespace
         }
         g_textureViews.clear();
         g_svgIcons.clear();
+        g_projectIconPreviews.clear();
     }
 
     std::filesystem::path EditorIconPath(const char* name)
@@ -239,6 +265,36 @@ namespace
                 static_cast<size_t>(texture->Width * 4));
         g_svgIcons.emplace(key, texture);
         return GetEditorTextureView(texture);
+    }
+
+    // Shows a project's custom icon (Project Settings) in the editor's own
+    // UI; decodes it from the .ico Project Settings wrote, independent of
+    // stb_image (which cannot read .ico containers).
+    ID3D11ShaderResourceView* GetProjectIconPreview(const std::string& icoPath)
+    {
+        if (icoPath.empty()) return nullptr;
+        auto cached = g_projectIconPreviews.find(icoPath);
+        if (cached != g_projectIconPreviews.end()) return GetEditorTextureView(cached->second);
+        std::vector<unsigned char> rgba;
+        int width = 0, height = 0;
+        std::string error;
+        if (!Jevaing::Internal::ReadIcoPreviewRgba(icoPath, 64, rgba, width, height, error)) return nullptr;
+        auto texture = std::make_shared<Jevaing::Texture2D>();
+        texture->SourcePath = icoPath;
+        texture->Width = width;
+        texture->Height = height;
+        texture->Channels = 4;
+        texture->Format = Jevaing::PixelFormat::Rgba8;
+        texture->Pixels = std::move(rgba);
+        g_projectIconPreviews.emplace(icoPath, texture);
+        return GetEditorTextureView(texture);
+    }
+
+    // Call after (re)converting a project's icon so the preview reloads
+    // instead of showing the old cached image.
+    void InvalidateProjectIconPreview(const std::string& icoPath)
+    {
+        g_projectIconPreviews.erase(icoPath);
     }
 
     ID3D11ShaderResourceView* GetEditorTextureView(
@@ -411,16 +467,27 @@ namespace
     }
 
     void RequestPendingAction(PendingEditorAction action, const std::string& path = {});
+    void ResetColliderEditDrag();
+    void ResetUndoHistory();
+    void UpdateUndoSystem();
+    void PerformUndo();
+    void PerformRedo();
     void StopPlayMode();
     void CancelPlayBuild(bool waitForCompletion);
     void RemoveOwnPlayBuild(const std::string& projectDirectory);
     std::string LowerName(const std::string& value);
+
+    // Set by MarkSceneChanged(); the Undo/Redo system (defined further below,
+    // after the Transform/Collider gizmo state it depends on) watches this
+    // flag to know when to close out a pending undo entry.
+    bool g_sceneChangedSinceUndoCheckpoint = false;
 
     void MarkSceneChanged()
     {
         if (!g_editor.Playing || g_editor.PlayingExternal)
         {
             g_editor.DirtyScene = true;
+            g_sceneChangedSinceUndoCheckpoint = true;
         }
     }
 
@@ -529,6 +596,9 @@ namespace
 
     void CleanupDeviceD3D()
     {
+        // Must release its borrowed device/context reference before the
+        // device itself goes away.
+        g_gamePreviewRenderer.reset();
         CleanupRenderTarget();
 
         if (g_swapChain)
@@ -734,6 +804,41 @@ namespace
         return result;
     }
 
+    std::optional<std::filesystem::path> BrowseIconImagePath()
+    {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return std::nullopt;
+        IFileOpenDialog* dialog = nullptr;
+        std::optional<std::filesystem::path> result;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dialog))))
+        {
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+            dialog->SetTitle(L"Choose a project icon (PNG or ICO)");
+            const COMDLG_FILTERSPEC filter[] = { { L"Icon image", L"*.png;*.ico;*.bmp;*.jpg" } };
+            dialog->SetFileTypes(1, filter);
+            if (SUCCEEDED(dialog->Show(g_hwnd)))
+            {
+                IShellItem* item = nullptr;
+                if (SUCCEEDED(dialog->GetResult(&item)))
+                {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+                    {
+                        result = std::filesystem::path(path);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+            }
+            dialog->Release();
+        }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        return result;
+    }
+
     bool LoadProject(const std::string& projectPath)
     {
         std::string error;
@@ -788,6 +893,7 @@ namespace
         if (g_editor.RecentProjects.size() > 10) g_editor.RecentProjects.resize(10);
         SaveRecentProjects();
         g_editor.HubMessage.clear();
+        ResetUndoHistory();
         Jevaing::Internal::Logger::Info("Opened project: " + config.Name);
         return true;
     }
@@ -848,6 +954,7 @@ namespace
         g_editor.CurrentScenePath = selected.string();
         g_editor.SelectedEntity = Jevaing::InvalidEntityId;
         g_editor.DirtyScene = false;
+        ResetUndoHistory();
         Jevaing::Internal::Logger::Info("Loaded scene: " + scenePath);
         return true;
     }
@@ -872,6 +979,7 @@ namespace
         g_editor.PlayScene = Jevaing::Scene{"Play"};
         g_editor.SelectedEntity = Jevaing::InvalidEntityId;
         g_editor.ShowProjectBrowser = true;
+        ResetUndoHistory();
         Jevaing::Internal::Logger::Info("Closed project.");
     }
 
@@ -1672,6 +1780,19 @@ namespace
             const std::filesystem::path path(recent);
             const bool exists = std::filesystem::is_regular_file(path);
             ImGui::PushID(recent.c_str());
+            ID3D11ShaderResourceView* icon = nullptr;
+            if (exists)
+            {
+                Jevaing::ProjectConfig peeked;
+                std::string peekError;
+                if (Jevaing::Project::Load(recent, peeked, peekError) && !peeked.IconPath.empty())
+                    icon = GetProjectIconPreview(Jevaing::Project::ResolvePath(peeked, peeked.IconPath));
+            }
+            if (icon)
+            {
+                ImGui::Image(reinterpret_cast<ImTextureID>(icon), ImVec2(24, 24));
+                ImGui::SameLine();
+            }
             ImGui::BeginDisabled(!exists);
             if (ImGui::Selectable(path.parent_path().filename().string().c_str()))
                 RequestPendingAction(PendingEditorAction::LoadProject, recent);
@@ -2457,6 +2578,15 @@ namespace
                 MarkSceneChanged();
             }
             EditPhysicsMaterial("box3d", entity->BoxCollider3D->Material);
+            if (ImGui::Checkbox("Edit Collider##box3d", &g_editor.ColliderEditActive))
+                ResetColliderEditDrag();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##box3d"))
+            {
+                entity->BoxCollider3D->Size = { 1.0f, 1.0f, 1.0f };
+                entity->BoxCollider3D->Offset = {};
+                MarkSceneChanged();
+            }
         }
 
         if (entity->SphereCollider3D && ComponentHeader("Sphere Collider", &entity->SphereCollider3D))
@@ -2469,6 +2599,15 @@ namespace
             EditPhysicsMaterial("sphere3d", entity->SphereCollider3D->Material);
             if (ImGui::Checkbox("Trigger##sphere3d", &entity->SphereCollider3D->IsTrigger))
             {
+                MarkSceneChanged();
+            }
+            if (ImGui::Checkbox("Edit Collider##sphere3d", &g_editor.ColliderEditActive))
+                ResetColliderEditDrag();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##sphere3d"))
+            {
+                entity->SphereCollider3D->Radius = 0.5f;
+                entity->SphereCollider3D->Offset = {};
                 MarkSceneChanged();
             }
         }
@@ -2487,6 +2626,16 @@ namespace
             EditPhysicsMaterial("capsule3d", entity->CapsuleCollider3D->Material);
             if (ImGui::Checkbox("Trigger##capsule3d", &entity->CapsuleCollider3D->IsTrigger))
                 MarkSceneChanged();
+            if (ImGui::Checkbox("Edit Collider##capsule3d", &g_editor.ColliderEditActive))
+                ResetColliderEditDrag();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##capsule3d"))
+            {
+                entity->CapsuleCollider3D->Radius = 0.35f;
+                entity->CapsuleCollider3D->Height = 1.0f;
+                entity->CapsuleCollider3D->Offset = {};
+                MarkSceneChanged();
+            }
         }
 
         if (entity->RigidBody2D && ComponentHeader("Rigidbody 2D", &entity->RigidBody2D))
@@ -2528,6 +2677,24 @@ namespace
             if (ImGui::Checkbox("Trigger##box2d", &entity->BoxCollider2D->IsTrigger))
                 MarkSceneChanged();
             EditPhysicsMaterial("box2d", entity->BoxCollider2D->Material);
+            if (ImGui::Checkbox("Edit Collider##box2d", &g_editor.ColliderEditActive))
+                ResetColliderEditDrag();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##box2d"))
+            {
+                entity->BoxCollider2D->Size = { 1.0f, 1.0f };
+                entity->BoxCollider2D->Offset = {};
+                MarkSceneChanged();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Fit to Sprite##box2d") && entity->SpriteRenderer2D)
+            {
+                entity->BoxCollider2D->Size = entity->SpriteRenderer2D->Size;
+                entity->BoxCollider2D->Offset = {};
+                MarkSceneChanged();
+            }
+            if (!entity->SpriteRenderer2D)
+                ImGui::TextDisabled("Fit to Sprite needs a Sprite Renderer on this entity.");
         }
 
         if (entity->CircleCollider2D && ComponentHeader("Circle Collider 2D", &entity->CircleCollider2D))
@@ -2545,6 +2712,23 @@ namespace
             if (ImGui::Checkbox("Trigger##circle2d", &entity->CircleCollider2D->IsTrigger))
                 MarkSceneChanged();
             EditPhysicsMaterial("circle2d", entity->CircleCollider2D->Material);
+            if (ImGui::Checkbox("Edit Collider##circle2d", &g_editor.ColliderEditActive))
+                ResetColliderEditDrag();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##circle2d"))
+            {
+                entity->CircleCollider2D->Radius = 0.5f;
+                entity->CircleCollider2D->Offset = {};
+                MarkSceneChanged();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Fit to Sprite##circle2d") && entity->SpriteRenderer2D)
+            {
+                entity->CircleCollider2D->Radius =
+                    std::max(entity->SpriteRenderer2D->Size.X, entity->SpriteRenderer2D->Size.Y) * 0.5f;
+                entity->CircleCollider2D->Offset = {};
+                MarkSceneChanged();
+            }
         }
 
         if (entity->Camera2D && ComponentHeader("Camera 2D", &entity->Camera2D))
@@ -3739,6 +3923,475 @@ namespace
             TransformAxisColor(GizmoAxisCenter, hoveredAxis == GizmoAxisCenter), 1.5f);
     }
 
+    // Collider handle ids. Box resize handles move one face/edge while
+    // keeping the opposite one fixed (like Unity's 2D/3D box colliders);
+    // Radius/Height resize uniformly since circles/spheres/capsules have no
+    // single fixed edge. Offset drags the whole shape.
+    enum ColliderHandle
+    {
+        ColliderHandleNone = 0,
+        ColliderHandleOffset = 1,
+        ColliderHandlePlusX = 2,
+        ColliderHandleMinusX = 3,
+        ColliderHandlePlusY = 4,
+        ColliderHandleMinusY = 5,
+        ColliderHandlePlusZ = 6,
+        ColliderHandleMinusZ = 7,
+        ColliderHandleRadius = 8,
+        ColliderHandleHeight = 9
+    };
+
+    // Returns the visible collider kind of the selected entity, or nullptr
+    // fields if none/disabled. Only one collider editor is active at a time,
+    // matching "only one collider is simulated" elsewhere in the engine.
+    enum class ColliderEditKind { None, Box2D, Circle2D, Box3D, Sphere3D, Capsule3D };
+
+    ColliderEditKind CurrentColliderEditKind(const Jevaing::SceneEntity& entity)
+    {
+        if (entity.BoxCollider2D) return ColliderEditKind::Box2D;
+        if (entity.CircleCollider2D) return ColliderEditKind::Circle2D;
+        if (entity.SphereCollider3D) return ColliderEditKind::Sphere3D;
+        if (entity.CapsuleCollider3D) return ColliderEditKind::Capsule3D;
+        if (entity.BoxCollider3D) return ColliderEditKind::Box3D;
+        return ColliderEditKind::None;
+    }
+
+    // World-scaled-local-space projector matching DrawColliderDebug, plus
+    // the entity's absolute world scale (collider Size/Offset fields are
+    // stored before that scale is applied).
+    struct ColliderProjector
+    {
+        Jevaing::Mat4 Matrix;
+        Jevaing::Vec3 Scale;
+        ImVec2 Center;
+        float ViewScale;
+        Jevaing::Vec3 ViewOffset;
+
+        ImVec2 Project(const Jevaing::Vec3& local) const
+        {
+            const Jevaing::Vec3 p = TransformPointRow(Matrix, local);
+            if (g_projectMode == EditorProjectMode::ThreeD)
+                return ProjectPoint3D(p, Center, ViewScale, ViewOffset);
+            return ImVec2(Center.x + (p.X - ViewOffset.X) * ViewScale,
+                Center.y - (p.Y - ViewOffset.Y) * ViewScale);
+        }
+
+        // World units moved along localAxisUnit (already includes rotation)
+        // for a screen-space mouse delta, measured from originLocal.
+        float AxisAmount(const ImVec2& mouseDelta, const Jevaing::Vec3& originLocal,
+            const Jevaing::Vec3& localAxisUnit) const
+        {
+            const ImVec2 pivot = Project(originLocal);
+            const ImVec2 tip = Project(originLocal + localAxisUnit);
+            const ImVec2 direction(tip.x - pivot.x, tip.y - pivot.y);
+            const float lengthSquared = direction.x * direction.x + direction.y * direction.y;
+            if (lengthSquared < 0.0001f) return 0.0f;
+            return (mouseDelta.x * direction.x + mouseDelta.y * direction.y) / lengthSquared;
+        }
+    };
+
+    ColliderProjector MakeColliderProjector(const Jevaing::Scene& scene,
+        const Jevaing::SceneEntity& entity, const ImVec2& center, float scale,
+        const Jevaing::Vec3& offset)
+    {
+        ColliderProjector projector;
+        const Jevaing::Transform world = scene.GetWorldTransform(entity.Id);
+        Jevaing::Transform rigid = world;
+        rigid.Scale = { 1.0f, 1.0f, 1.0f };
+        projector.Matrix = rigid.ToMatrix();
+        projector.Scale = { std::fabs(world.Scale.X), std::fabs(world.Scale.Y), std::fabs(world.Scale.Z) };
+        projector.Center = center;
+        projector.ViewScale = scale;
+        projector.ViewOffset = offset;
+        return projector;
+    }
+
+    // Local (rotation-only, world-scale baked in) axis directions used both
+    // to draw handles and to measure drag amounts along them.
+    const Jevaing::Vec3 kColliderAxisX{ 1.0f, 0.0f, 0.0f };
+    const Jevaing::Vec3 kColliderAxisY{ 0.0f, 1.0f, 0.0f };
+    const Jevaing::Vec3 kColliderAxisZ{ 0.0f, 0.0f, 1.0f };
+
+    // Draws and drives one square drag handle; returns true if it is hovered.
+    bool ColliderHandleWidget(ImDrawList* drawList, const ImVec2& screenPos,
+        int handleId, int hoveredHandle, ImU32 color)
+    {
+        const bool hovered = handleId == hoveredHandle;
+        const float half = hovered ? 7.0f : 5.5f;
+        drawList->AddRectFilled({ screenPos.x - half, screenPos.y - half },
+            { screenPos.x + half, screenPos.y + half }, color, 1.0f);
+        drawList->AddRect({ screenPos.x - half, screenPos.y - half },
+            { screenPos.x + half, screenPos.y + half }, IM_COL32(20, 22, 26, 255), 1.0f, 0, 1.5f);
+        return hovered;
+    }
+
+    constexpr float kMinColliderExtent = 0.02f;
+
+    // Pure box-edge resize: amount is already in the collider's own
+    // Size/Offset units (world scale divided out). Moving one edge/face by
+    // `amount` while the opposite one stays fixed shifts the centre by half
+    // of it and grows (sign=+1) or shrinks (sign=-1) the size by the same
+    // amount. Covered directly by --collider-math-test, independent of
+    // mouse/camera projection.
+    float ApplyColliderAxisOffset(float startOffset, float amount)
+    {
+        return startOffset + amount * 0.5f;
+    }
+
+    float ApplyColliderAxisSize(float startSize, float amount, float sign)
+    {
+        return std::max(kMinColliderExtent, startSize + amount * sign);
+    }
+
+    void ResetColliderEditDrag()
+    {
+        g_editor.ColliderEditHandle = ColliderHandleNone;
+        g_editor.ColliderDragEntity = Jevaing::InvalidEntityId;
+    }
+
+    // --- Undo/Redo (0.0.15) -------------------------------------------------
+    // Whole-scene snapshot history for g_editor.EditScene only; Play/Simulate
+    // run against a separate PlayScene and are restored by Stop exactly as
+    // before, so they never interact with this history. One entry is pushed
+    // per "activity burst": a single click/toggle closes out immediately,
+    // while a held drag (an ImGui widget, the Transform gizmo or a collider
+    // handle) keeps accumulating into the SAME entry until it is released, so
+    // dragging a slider for several seconds is still one Undo, not hundreds.
+    struct UndoEntry
+    {
+        Jevaing::Scene Before{ "Untitled" };
+        Jevaing::Scene After{ "Untitled" };
+        Jevaing::EntityId SelectionBefore = Jevaing::InvalidEntityId;
+        Jevaing::EntityId SelectionAfter = Jevaing::InvalidEntityId;
+    };
+    constexpr std::size_t kMaxUndoEntries = 100;
+    std::vector<UndoEntry> g_undoStack;
+    std::vector<UndoEntry> g_redoStack;
+    Jevaing::Scene g_undoCheckpointScene{ "Untitled" };
+    Jevaing::EntityId g_undoCheckpointSelection = Jevaing::InvalidEntityId;
+    bool g_undoCheckpointValid = false;
+
+    // Jevaing::Scene has no copy-assignment (it owns live physics-backend
+    // state), so "copying" one for history means the same round trip the
+    // existing Play/Simulate snapshot already uses: save to a throwaway
+    // temp file, load it back into a fresh Scene, delete the temp file.
+    bool CloneScene(const Jevaing::Scene& source, Jevaing::Scene& destination)
+    {
+        if (!g_editor.HasProject) return false;
+        static std::atomic<unsigned> counter{ 0 };
+        const std::filesystem::path snapshot = std::filesystem::temp_directory_path() /
+            ("jevaing-undo-" + std::to_string(GetCurrentProcessId()) + "-" +
+                std::to_string(counter.fetch_add(1)) + ".scene");
+        std::string error;
+        const bool saved = source.Save(snapshot.string(), error);
+        const bool loaded = saved && destination.Load(snapshot.string(),
+            Jevaing::Project::ResolvePath(g_editor.Project, g_editor.Project.AssetRoot), error);
+        std::error_code ignored;
+        std::filesystem::remove(snapshot, ignored);
+        if (!loaded)
+            Jevaing::Internal::Logger::Error("Undo history snapshot failed: " + error);
+        return loaded;
+    }
+
+    // Call whenever g_editor.EditScene is replaced wholesale (open project,
+    // load another scene, close project): previous undo history refers to a
+    // scene that no longer exists.
+    void ResetUndoHistory()
+    {
+        g_undoStack.clear();
+        g_redoStack.clear();
+        g_undoCheckpointValid = CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        g_sceneChangedSinceUndoCheckpoint = false;
+    }
+
+    void PushUndoEntry(Jevaing::Scene before, Jevaing::EntityId selectionBefore)
+    {
+        UndoEntry entry;
+        entry.Before = std::move(before);
+        entry.SelectionBefore = selectionBefore;
+        if (!CloneScene(g_editor.EditScene, entry.After)) return;
+        entry.SelectionAfter = g_editor.SelectedEntity;
+        g_undoStack.push_back(std::move(entry));
+        if (g_undoStack.size() > kMaxUndoEntries)
+            g_undoStack.erase(g_undoStack.begin());
+        g_redoStack.clear();
+    }
+
+    // True while the user is mid-interaction (typing, dragging a slider, the
+    // Scene View Transform gizmo or a collider edit handle): UpdateUndoSystem
+    // waits for this to go false before closing out the current undo entry.
+    bool IsEditingSceneRightNow()
+    {
+        return ImGui::IsAnyItemActive() ||
+            g_editor.TransformGizmoAxis != GizmoAxisNone ||
+            g_editor.ColliderEditHandle != ColliderHandleNone;
+    }
+
+    // Runs once per frame: closes out and pushes the pending undo entry the
+    // moment nothing is actively being edited anymore.
+    void UpdateUndoSystem()
+    {
+        if (!g_editor.HasProject || g_editor.Playing || !g_undoCheckpointValid) return;
+        if (IsEditingSceneRightNow()) return;
+        if (g_sceneChangedSinceUndoCheckpoint)
+        {
+            Jevaing::Scene before{ "Untitled" };
+            std::swap(before, g_undoCheckpointScene);
+            PushUndoEntry(std::move(before), g_undoCheckpointSelection);
+        }
+        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        g_sceneChangedSinceUndoCheckpoint = false;
+    }
+
+    void PerformUndo()
+    {
+        if (g_editor.Playing || g_undoStack.empty()) return;
+        UndoEntry entry = std::move(g_undoStack.back());
+        g_undoStack.pop_back();
+        g_editor.EditScene = std::move(entry.Before);
+        g_editor.SelectedEntity = entry.SelectionBefore;
+        g_editor.DirtyScene = true;
+        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        g_sceneChangedSinceUndoCheckpoint = false;
+        g_redoStack.push_back(std::move(entry));
+    }
+
+    void PerformRedo()
+    {
+        if (g_editor.Playing || g_redoStack.empty()) return;
+        UndoEntry entry = std::move(g_redoStack.back());
+        g_redoStack.pop_back();
+        g_editor.EditScene = std::move(entry.After);
+        g_editor.SelectedEntity = entry.SelectionAfter;
+        g_editor.DirtyScene = true;
+        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        g_sceneChangedSinceUndoCheckpoint = false;
+        g_undoStack.push_back(std::move(entry));
+    }
+
+    // Renders the active collider's handles for the selected entity and
+    // applies drags directly to its component fields. Mirrors the existing
+    // Transform gizmo's input pattern (click to grab, drag while held,
+    // Escape to cancel, release to commit).
+    void RenderColliderEditHandles(ImDrawList* drawList, const ImVec2& mouse,
+        const ImVec2& center, float scale, const Jevaing::Vec3& offset, bool allowInput)
+    {
+        if (!g_editor.ColliderEditActive) return;
+        Jevaing::Scene& editScene = EditableScene();
+        Jevaing::SceneEntity* entity = editScene.FindEntity(g_editor.SelectedEntity);
+        const ColliderEditKind kind = entity ? CurrentColliderEditKind(*entity) : ColliderEditKind::None;
+        if (!entity || kind == ColliderEditKind::None)
+        {
+            g_editor.ColliderEditActive = false;
+            return;
+        }
+
+        const ColliderProjector projector = MakeColliderProjector(editScene, *entity, center, scale, offset);
+        const ImU32 handleColor = IM_COL32(255, 210, 70, 255);
+        const ImU32 offsetColor = IM_COL32(255, 255, 255, 255);
+
+        struct Handle { int Id; Jevaing::Vec3 Position; };
+        std::vector<Handle> handles;
+
+        Jevaing::Vec3 offsetWorld{};
+        if (kind == ColliderEditKind::Box2D)
+        {
+            const auto& box = *entity->BoxCollider2D;
+            offsetWorld = { box.Offset.X * projector.Scale.X, box.Offset.Y * projector.Scale.Y, 0.0f };
+            const float hx = box.Size.X * projector.Scale.X * 0.5f, hy = box.Size.Y * projector.Scale.Y * 0.5f;
+            handles = {
+                { ColliderHandlePlusX, offsetWorld + kColliderAxisX * hx },
+                { ColliderHandleMinusX, offsetWorld - kColliderAxisX * hx },
+                { ColliderHandlePlusY, offsetWorld + kColliderAxisY * hy },
+                { ColliderHandleMinusY, offsetWorld - kColliderAxisY * hy },
+            };
+        }
+        else if (kind == ColliderEditKind::Circle2D)
+        {
+            const auto& circle = *entity->CircleCollider2D;
+            offsetWorld = { circle.Offset.X * projector.Scale.X, circle.Offset.Y * projector.Scale.Y, 0.0f };
+            const float radius = circle.Radius * std::max(projector.Scale.X, projector.Scale.Y);
+            handles = { { ColliderHandleRadius, offsetWorld + kColliderAxisX * radius } };
+        }
+        else if (kind == ColliderEditKind::Box3D)
+        {
+            const auto& box = *entity->BoxCollider3D;
+            offsetWorld = box.Offset;
+            const Jevaing::Vec3 half{ box.Size.X * projector.Scale.X * 0.5f,
+                box.Size.Y * projector.Scale.Y * 0.5f, box.Size.Z * projector.Scale.Z * 0.5f };
+            handles = {
+                { ColliderHandlePlusX, offsetWorld + kColliderAxisX * half.X },
+                { ColliderHandleMinusX, offsetWorld - kColliderAxisX * half.X },
+                { ColliderHandlePlusY, offsetWorld + kColliderAxisY * half.Y },
+                { ColliderHandleMinusY, offsetWorld - kColliderAxisY * half.Y },
+                { ColliderHandlePlusZ, offsetWorld + kColliderAxisZ * half.Z },
+                { ColliderHandleMinusZ, offsetWorld - kColliderAxisZ * half.Z },
+            };
+        }
+        else if (kind == ColliderEditKind::Sphere3D)
+        {
+            const auto& sphere = *entity->SphereCollider3D;
+            offsetWorld = sphere.Offset;
+            const float radius = sphere.Radius * std::max({ projector.Scale.X, projector.Scale.Y, projector.Scale.Z });
+            handles = { { ColliderHandleRadius, offsetWorld + kColliderAxisX * radius } };
+        }
+        else // Capsule3D
+        {
+            const auto& capsule = *entity->CapsuleCollider3D;
+            offsetWorld = capsule.Offset;
+            const float radius = capsule.Radius * std::max({ projector.Scale.X, projector.Scale.Y, projector.Scale.Z });
+            const float half = capsule.Height * projector.Scale.Y * 0.5f;
+            handles = {
+                { ColliderHandleRadius, offsetWorld + kColliderAxisX * radius },
+                { ColliderHandleHeight, offsetWorld + kColliderAxisY * half },
+            };
+        }
+
+        int hoveredHandle = ColliderHandleNone;
+        if (g_editor.ColliderEditHandle != ColliderHandleNone)
+        {
+            hoveredHandle = g_editor.ColliderEditHandle;
+        }
+        else if (allowInput)
+        {
+            float bestDistance = 10.0f;
+            const ImVec2 offsetScreen = projector.Project(offsetWorld);
+            if (std::hypot(mouse.x - offsetScreen.x, mouse.y - offsetScreen.y) <= bestDistance)
+                hoveredHandle = ColliderHandleOffset;
+            for (const Handle& handle : handles)
+            {
+                const ImVec2 screen = projector.Project(handle.Position);
+                const float distance = std::hypot(mouse.x - screen.x, mouse.y - screen.y);
+                if (distance <= bestDistance) { bestDistance = distance; hoveredHandle = handle.Id; }
+            }
+        }
+
+        if (allowInput && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hoveredHandle != ColliderHandleNone)
+        {
+            g_editor.ColliderEditHandle = hoveredHandle;
+            g_editor.ColliderDragEntity = entity->Id;
+            g_editor.ColliderDragMouse = mouse;
+            if (entity->BoxCollider2D) g_editor.ColliderDragBox2DStart = *entity->BoxCollider2D;
+            if (entity->CircleCollider2D) g_editor.ColliderDragCircle2DStart = *entity->CircleCollider2D;
+            if (entity->BoxCollider3D) g_editor.ColliderDragBox3DStart = *entity->BoxCollider3D;
+            if (entity->SphereCollider3D) g_editor.ColliderDragSphere3DStart = *entity->SphereCollider3D;
+            if (entity->CapsuleCollider3D) g_editor.ColliderDragCapsule3DStart = *entity->CapsuleCollider3D;
+        }
+
+        Jevaing::SceneEntity* dragged = editScene.FindEntity(g_editor.ColliderDragEntity);
+        if (dragged && g_editor.ColliderEditHandle != ColliderHandleNone)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            {
+                g_editor.ColliderEditHandle = ColliderHandleNone;
+                g_editor.ColliderDragEntity = Jevaing::InvalidEntityId;
+            }
+            else if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                const ImVec2 delta(mouse.x - g_editor.ColliderDragMouse.x, mouse.y - g_editor.ColliderDragMouse.y);
+                const int handle = g_editor.ColliderEditHandle;
+                const Jevaing::Vec3 originLocal = offsetWorld;
+
+                // amount is measured along the positive axis direction
+                // regardless of which handle (+ or -) is being dragged;
+                // the centre always shifts by half of it, while the size
+                // grows with it for the + handle and shrinks for the -
+                // handle (the opposite face/edge stays fixed in place).
+                auto resizeAxis = [&](const Jevaing::Vec3& axisUnit, float& offsetField,
+                    float& sizeField, float startOffset, float startSize, float sign, float axisScale)
+                {
+                    // AxisAmount is in scaled-local units (same space as the
+                    // rendered handles); divide by the entity's world scale
+                    // on this axis to get the amount in the component's own,
+                    // pre-scale Size/Offset units.
+                    const float scaleGuard = std::fabs(axisScale) < 0.0001f ? 1.0f : axisScale;
+                    const float amount = projector.AxisAmount(delta, originLocal, axisUnit) / scaleGuard;
+                    offsetField = ApplyColliderAxisOffset(startOffset, amount);
+                    sizeField = ApplyColliderAxisSize(startSize, amount, sign);
+                };
+
+                if (handle == ColliderHandleOffset)
+                {
+                    const float amountX = projector.AxisAmount(delta, originLocal, kColliderAxisX);
+                    const float amountY = projector.AxisAmount(delta, originLocal, kColliderAxisY);
+                    const float amountZ = g_projectMode == EditorProjectMode::ThreeD
+                        ? projector.AxisAmount(delta, originLocal, kColliderAxisZ) : 0.0f;
+                    if (kind == ColliderEditKind::Box2D)
+                        entity->BoxCollider2D->Offset = { g_editor.ColliderDragBox2DStart.Offset.X + amountX / projector.Scale.X,
+                            g_editor.ColliderDragBox2DStart.Offset.Y + amountY / projector.Scale.Y };
+                    else if (kind == ColliderEditKind::Circle2D)
+                        entity->CircleCollider2D->Offset = { g_editor.ColliderDragCircle2DStart.Offset.X + amountX / projector.Scale.X,
+                            g_editor.ColliderDragCircle2DStart.Offset.Y + amountY / projector.Scale.Y };
+                    else if (kind == ColliderEditKind::Box3D)
+                        entity->BoxCollider3D->Offset = g_editor.ColliderDragBox3DStart.Offset +
+                            Jevaing::Vec3{ amountX, amountY, amountZ };
+                    else if (kind == ColliderEditKind::Sphere3D)
+                        entity->SphereCollider3D->Offset = g_editor.ColliderDragSphere3DStart.Offset +
+                            Jevaing::Vec3{ amountX, amountY, amountZ };
+                    else if (kind == ColliderEditKind::Capsule3D)
+                        entity->CapsuleCollider3D->Offset = g_editor.ColliderDragCapsule3DStart.Offset +
+                            Jevaing::Vec3{ amountX, amountY, amountZ };
+                }
+                else if (handle == ColliderHandleRadius)
+                {
+                    const float amount = projector.AxisAmount(delta, originLocal, kColliderAxisX);
+                    if (kind == ColliderEditKind::Circle2D)
+                        entity->CircleCollider2D->Radius = std::max(kMinColliderExtent,
+                            g_editor.ColliderDragCircle2DStart.Radius + amount / std::max(projector.Scale.X, projector.Scale.Y));
+                    else if (kind == ColliderEditKind::Sphere3D)
+                        entity->SphereCollider3D->Radius = std::max(kMinColliderExtent,
+                            g_editor.ColliderDragSphere3DStart.Radius +
+                            amount / std::max({ projector.Scale.X, projector.Scale.Y, projector.Scale.Z }));
+                    else if (kind == ColliderEditKind::Capsule3D)
+                        entity->CapsuleCollider3D->Radius = std::max(kMinColliderExtent,
+                            g_editor.ColliderDragCapsule3DStart.Radius +
+                            amount / std::max({ projector.Scale.X, projector.Scale.Y, projector.Scale.Z }));
+                }
+                else if (handle == ColliderHandleHeight && kind == ColliderEditKind::Capsule3D)
+                {
+                    const float amount = projector.AxisAmount(delta, originLocal, kColliderAxisY);
+                    entity->CapsuleCollider3D->Height = std::max(kMinColliderExtent,
+                        g_editor.ColliderDragCapsule3DStart.Height + amount * 2.0f / projector.Scale.Y);
+                }
+                else if (kind == ColliderEditKind::Box2D)
+                {
+                    auto& box = *entity->BoxCollider2D;
+                    const auto& start = g_editor.ColliderDragBox2DStart;
+                    if (handle == ColliderHandlePlusX) resizeAxis(kColliderAxisX, box.Offset.X, box.Size.X, start.Offset.X, start.Size.X, 1.0f, projector.Scale.X);
+                    else if (handle == ColliderHandleMinusX) resizeAxis(kColliderAxisX, box.Offset.X, box.Size.X, start.Offset.X, start.Size.X, -1.0f, projector.Scale.X);
+                    else if (handle == ColliderHandlePlusY) resizeAxis(kColliderAxisY, box.Offset.Y, box.Size.Y, start.Offset.Y, start.Size.Y, 1.0f, projector.Scale.Y);
+                    else if (handle == ColliderHandleMinusY) resizeAxis(kColliderAxisY, box.Offset.Y, box.Size.Y, start.Offset.Y, start.Size.Y, -1.0f, projector.Scale.Y);
+                }
+                else if (kind == ColliderEditKind::Box3D)
+                {
+                    auto& box = *entity->BoxCollider3D;
+                    const auto& start = g_editor.ColliderDragBox3DStart;
+                    if (handle == ColliderHandlePlusX) resizeAxis(kColliderAxisX, box.Offset.X, box.Size.X, start.Offset.X, start.Size.X, 1.0f, projector.Scale.X);
+                    else if (handle == ColliderHandleMinusX) resizeAxis(kColliderAxisX, box.Offset.X, box.Size.X, start.Offset.X, start.Size.X, -1.0f, projector.Scale.X);
+                    else if (handle == ColliderHandlePlusY) resizeAxis(kColliderAxisY, box.Offset.Y, box.Size.Y, start.Offset.Y, start.Size.Y, 1.0f, projector.Scale.Y);
+                    else if (handle == ColliderHandleMinusY) resizeAxis(kColliderAxisY, box.Offset.Y, box.Size.Y, start.Offset.Y, start.Size.Y, -1.0f, projector.Scale.Y);
+                    else if (handle == ColliderHandlePlusZ) resizeAxis(kColliderAxisZ, box.Offset.Z, box.Size.Z, start.Offset.Z, start.Size.Z, 1.0f, projector.Scale.Z);
+                    else if (handle == ColliderHandleMinusZ) resizeAxis(kColliderAxisZ, box.Offset.Z, box.Size.Z, start.Offset.Z, start.Size.Z, -1.0f, projector.Scale.Z);
+                }
+                MarkSceneChanged();
+            }
+            else
+            {
+                g_editor.ColliderEditHandle = ColliderHandleNone;
+                g_editor.ColliderDragEntity = Jevaing::InvalidEntityId;
+            }
+        }
+
+        drawList->AddCircleFilled(projector.Project(offsetWorld), hoveredHandle == ColliderHandleOffset ? 7.0f : 5.0f,
+            offsetColor, 16);
+        for (const Handle& handle : handles)
+            ColliderHandleWidget(drawList, projector.Project(handle.Position), handle.Id, hoveredHandle, handleColor);
+    }
+
     ImVec2 SceneGizmoCenter(const ImVec2& origin, const ImVec2& size)
     {
         return { origin.x + size.x - 58.0f, origin.y + 54.0f };
@@ -4044,8 +4697,11 @@ namespace
                     entity.Id == g_editor.SelectedEntity);
         }
 
-        RenderTransformGizmo(drawList, mouse, center, scale, offset,
-            hovered && !overOrientationGizmo && !io.KeyAlt && !selectedThisFrame);
+        const bool allowGizmoInput = hovered && !overOrientationGizmo && !io.KeyAlt && !selectedThisFrame;
+        if (g_editor.ColliderEditActive)
+            RenderColliderEditHandles(drawList, mouse, center, scale, offset, allowGizmoInput);
+        else
+            RenderTransformGizmo(drawList, mouse, center, scale, offset, allowGizmoInput);
         drawList->PopClipRect();
 
         if (g_projectMode == EditorProjectMode::ThreeD)
@@ -4315,6 +4971,38 @@ namespace
         std::vector<Triangle> m_triangles;
     };
 
+    // Renders scene into the shared offscreen preview renderer and returns
+    // its colour texture view, or nullptr if the renderer could not be
+    // created/sized (falls back to the old placeholder text in that case).
+    ID3D11ShaderResourceView* RenderScenePreview(Jevaing::Scene& scene, int width, int height)
+    {
+        if (!g_device || !g_context || width <= 0 || height <= 0) return nullptr;
+        if (!g_gamePreviewRenderer)
+        {
+            g_gamePreviewRenderer = std::make_unique<Jevaing::Internal::D3D11Renderer>(
+                Jevaing::Internal::RendererConfig{});
+            if (!g_gamePreviewRenderer->InitializeOffscreen(g_device, g_context, width, height))
+            {
+                g_gamePreviewRenderer.reset();
+                return nullptr;
+            }
+            g_gamePreviewWidth = width;
+            g_gamePreviewHeight = height;
+        }
+        else if (width != g_gamePreviewWidth || height != g_gamePreviewHeight)
+        {
+            if (!g_gamePreviewRenderer->ResizeOffscreen(width, height)) return nullptr;
+            g_gamePreviewWidth = width;
+            g_gamePreviewHeight = height;
+        }
+
+        g_gamePreviewRenderer->BeginFrame();
+        scene.Render(static_cast<Jevaing::Graphics3D&>(*g_gamePreviewRenderer));
+        scene.Render(static_cast<Jevaing::Graphics2D&>(*g_gamePreviewRenderer));
+        g_gamePreviewRenderer->EndFrame();
+        return g_gamePreviewRenderer->GetColorTextureView();
+    }
+
     void RenderGameView()
     {
         if (!ImGui::Begin("Game", &g_editor.ShowGame))
@@ -4452,29 +5140,36 @@ namespace
         const ImVec2 frameMax(frameMin.x + width, frameMin.y + height);
         drawList->AddRectFilled(frameMin, frameMax, IM_COL32(24, 26, 31, 255));
         Jevaing::Scene& scene = ActiveScene();
-        if (g_projectMode == EditorProjectMode::TwoD)
+        ID3D11ShaderResourceView* rendered = RenderScenePreview(scene,
+            static_cast<int>(width), static_cast<int>(height));
+        if (rendered)
         {
-            drawList->PushClipRect(frameMin, frameMax, true);
-            GamePreview2D preview(drawList, frameMin, frameMax);
-            scene.Render(preview);
-            drawList->PopClipRect();
-            if (scene.GetEntities().empty())
-                drawList->AddText(ImVec2(frameMin.x + 12.0f, frameMin.y + 12.0f),
-                    IM_COL32(215, 220, 230, 255), "Press Play to run the game's C++ visuals.");
-            drawList->AddRect(frameMin, frameMax, IM_COL32(75, 82, 94, 255));
-            if (g_editor.Playing && g_editor.Paused)
-                drawList->AddText(ImVec2(frameMin.x + 8.0f, frameMin.y + 8.0f),
-                    IM_COL32(255, 210, 75, 255), "Paused");
-            ImGui::End();
-            return;
+            drawList->AddImage(reinterpret_cast<ImTextureID>(rendered), frameMin, frameMax);
         }
-        GamePreview3D preview(drawList, frameMin, frameMax);
-        scene.Render(preview);
-        preview.Flush();
-        drawList->PushClipRect(frameMin, frameMax, true);
-        GamePreview2D overlayPreview(drawList, frameMin, frameMax);
-        scene.Render(overlayPreview);
-        drawList->PopClipRect();
+        else
+        {
+            // Offscreen rendering unavailable (e.g. device not ready yet):
+            // fall back to the old ImDrawList-based preview instead of a
+            // blank panel.
+            drawList->PushClipRect(frameMin, frameMax, true);
+            if (g_projectMode == EditorProjectMode::TwoD)
+            {
+                GamePreview2D preview(drawList, frameMin, frameMax);
+                scene.Render(preview);
+            }
+            else
+            {
+                GamePreview3D preview(drawList, frameMin, frameMax);
+                scene.Render(preview);
+                preview.Flush();
+                GamePreview2D overlayPreview(drawList, frameMin, frameMax);
+                scene.Render(overlayPreview);
+            }
+            drawList->PopClipRect();
+        }
+        if (scene.GetEntities().empty())
+            drawList->AddText(ImVec2(frameMin.x + 12.0f, frameMin.y + 12.0f),
+                IM_COL32(215, 220, 230, 255), "Press Play to run the game's C++ visuals.");
         drawList->AddRect(frameMin, frameMax, IM_COL32(75, 82, 94, 255));
 
         if (g_editor.Playing && g_editor.Paused)
@@ -5615,6 +6310,96 @@ namespace
         ImGui::End();
     }
 
+    // Saves ProjectConfig's Project Settings fields back to jevaing.project.
+    // Does not touch Name/StartupScene/AssetRoot/SceneRoot beyond what is
+    // already in g_editor.Project.
+    void SaveProjectSettings()
+    {
+        if (!g_editor.HasProject) return;
+        const std::filesystem::path projectFile =
+            std::filesystem::path(g_editor.Project.ProjectDirectory) / "jevaing.project";
+        std::string error;
+        if (Jevaing::Project::Save(projectFile.string(), g_editor.Project, error))
+            g_editor.ProjectSettingsMessage = "Saved.";
+        else
+            g_editor.ProjectSettingsMessage = "Could not save: " + error;
+    }
+
+    void RenderProjectSettings()
+    {
+        ImGui::Begin("Project Settings", &g_editor.ShowProjectSettings);
+        if (!g_editor.HasProject)
+        {
+            ImGui::TextUnformatted("Open a project first.");
+            ImGui::End();
+            return;
+        }
+
+        Jevaing::ProjectConfig& project = g_editor.Project;
+        ImGui::SeparatorText("Identity");
+        ImGui::InputText("Game Name", &project.ProductName);
+        if (project.ProductName.empty())
+            ImGui::TextDisabled("Shown as: %s (project name, no Game Name set)", project.Name.c_str());
+        ImGui::InputText("Studio / Developer", &project.CompanyName);
+        ImGui::InputText("Version", &project.Version);
+        ImGui::InputText("Product ID", &project.ProductId);
+        ImGui::InputTextMultiline("Description", &project.Description, ImVec2(-1, 60));
+
+        ImGui::SeparatorText("Window");
+        ImGui::InputInt("Initial Width", &project.DefaultWidth);
+        ImGui::InputInt("Initial Height", &project.DefaultHeight);
+        project.DefaultWidth = std::max(project.DefaultWidth, 1);
+        project.DefaultHeight = std::max(project.DefaultHeight, 1);
+        ImGui::Checkbox("Start in Fullscreen", &project.Fullscreen);
+        ImGui::Checkbox("Window is Resizable", &project.Resizable);
+
+        ImGui::SeparatorText("Icon");
+        ImGui::TextUnformatted(project.IconPath.empty() ? "(using default engine icon)" : project.IconPath.c_str());
+        if (!project.IconPath.empty())
+        {
+            const std::string resolvedIcon = Jevaing::Project::ResolvePath(project, project.IconPath);
+            if (ID3D11ShaderResourceView* preview = GetProjectIconPreview(resolvedIcon))
+                ImGui::Image(reinterpret_cast<ImTextureID>(preview), ImVec2(64, 64));
+        }
+        if (ImGui::Button("Browse..."))
+        {
+            if (auto picked = BrowseIconImagePath())
+            {
+                // The icon is always converted into the project's own Assets,
+                // so it is self-contained and never aliases the picked file;
+                // this never touches the editor's own .exe icon.
+                const std::filesystem::path destination =
+                    std::filesystem::path(g_editor.Project.ProjectDirectory) /
+                    project.AssetRoot / "Icon" / "icon.ico";
+                std::string error;
+                if (Jevaing::Internal::ConvertImageToIco(picked->string(), destination.string(), error))
+                {
+                    project.IconPath =
+                        (std::filesystem::path(project.AssetRoot) / "Icon" / "icon.ico").generic_string();
+                    InvalidateProjectIconPreview(destination.string());
+                    g_editor.ProjectSettingsMessage = "Icon converted.";
+                }
+                else
+                {
+                    g_editor.ProjectSettingsMessage = "Could not convert icon: " + error;
+                }
+            }
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(project.IconPath.empty());
+        if (ImGui::Button("Remove Icon")) project.IconPath.clear();
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        if (ImGui::Button("Save Project Settings")) SaveProjectSettings();
+        if (!g_editor.ProjectSettingsMessage.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextUnformatted(g_editor.ProjectSettingsMessage.c_str());
+        }
+        ImGui::End();
+    }
+
     void RenderBuildSettings()
     {
         ImGui::Begin("Build Settings", &g_editor.ShowBuildSettings);
@@ -5815,6 +6600,12 @@ namespace
 
             if (ImGui::BeginMenu("Edit"))
             {
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false,
+                    g_editor.HasProject && !g_editor.Playing && !g_undoStack.empty()))
+                    PerformUndo();
+                if (ImGui::MenuItem("Redo", "Ctrl+Y", false,
+                    g_editor.HasProject && !g_editor.Playing && !g_redoStack.empty()))
+                    PerformRedo();
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("GameObject"))
@@ -5896,6 +6687,7 @@ namespace
                 ImGui::MenuItem("Project", nullptr, &g_editor.ShowProject);
                 ImGui::MenuItem("Console", nullptr, &g_editor.ShowConsole);
                 ImGui::MenuItem("Build Settings", nullptr, &g_editor.ShowBuildSettings);
+                ImGui::MenuItem("Project Settings", nullptr, &g_editor.ShowProjectSettings);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Help"))
@@ -6203,6 +6995,16 @@ namespace
         if (g_editor.HasProject && ImGui::GetIO().KeyCtrl &&
             !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_S))
             SaveScene();
+        if (g_editor.HasProject && !g_editor.Playing && ImGui::GetIO().KeyCtrl &&
+            !ImGui::GetIO().WantTextInput)
+        {
+            if (ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                PerformRedo();
+            else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                PerformUndo();
+            else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                PerformRedo();
+        }
         RenderMainMenu();
         // Side bars must be submitted before the dock space so it fits between them.
         RenderToolbar();
@@ -6305,6 +7107,11 @@ namespace
         {
             RenderBuildSettings();
         }
+        if (g_editor.ShowProjectSettings)
+        {
+            RenderProjectSettings();
+        }
+        UpdateUndoSystem();
     }
 
     // ---- Automated editor smoke tests -------------------------------------
@@ -6315,7 +7122,8 @@ namespace
         None,
         Play,
         PlayCancel,
-        Simulate
+        Simulate,
+        Undo
     };
 
     struct SmokeTestState
@@ -6432,6 +7240,55 @@ namespace
                     const bool ok = processGone && !g_editor.Playing && CurrentEditorMode() == EditorMode::Edit;
                     FinishSmoke(ok, ok ? "Play compiled, launched the game and Stop closed it" :
                         "Stop did not close the game or restore Edit mode.");
+                    return;
+                }
+                default:
+                    return;
+            }
+        }
+
+        if (g_smoke.Mode == SmokeMode::Undo)
+        {
+            // Create an entity (one undo-worthy action, no mouse/ImGui
+            // widgets involved, exactly like other editor code paths that
+            // call CreateEntity + MarkSceneChanged), let UpdateUndoSystem
+            // (already run this frame, before UpdateSmokeTest) close out and
+            // push that entry, then drive real Undo/Redo and check the
+            // entity actually disappears and reappears.
+            switch (g_smoke.Stage)
+            {
+                case 0:
+                {
+                    const Jevaing::EntityId id = g_editor.EditScene.CreateEntity("SmokeUndoBody");
+                    MarkSceneChanged();
+                    g_editor.SelectedEntity = id;
+                    g_smoke.Body = id;
+                    NextSmokeStage();
+                    return;
+                }
+                case 1:
+                    // Give UpdateUndoSystem one more frame to close out the entry.
+                    if (SmokeStageSeconds() < 0.1) return;
+                    if (g_undoStack.empty())
+                    { FinishSmoke(false, "Creating an entity did not push an undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 2:
+                    PerformUndo();
+                    if (g_editor.EditScene.FindEntity(g_smoke.Body))
+                    { FinishSmoke(false, "Undo did not remove the created entity."); return; }
+                    if (g_redoStack.empty())
+                    { FinishSmoke(false, "Undo did not push a redo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 3:
+                    PerformRedo();
+                {
+                    const bool ok = g_editor.EditScene.FindEntityByName("SmokeUndoBody") != nullptr &&
+                        g_redoStack.empty();
+                    FinishSmoke(ok, ok
+                        ? "Undo removed the created entity and Redo brought it back"
+                        : "Redo did not restore the created entity.");
                     return;
                 }
                 default:
@@ -6656,6 +7513,40 @@ namespace
         return exitCode;
     }
 
+    bool CheckClose(float actual, float expected, const char* name)
+    {
+        if (std::fabs(actual - expected) < 0.0005f) return true;
+        Jevaing::Internal::Logger::Error(std::string("[FAIL] ") + name + ": expected " +
+            std::to_string(expected) + " got " + std::to_string(actual));
+        return false;
+    }
+
+    // Exercises the exact resize formula the Scene View collider-edit
+    // handles call, without any mouse/camera simulation: dragging the +edge
+    // out by 0.4 should grow the size by 0.4 and shift the centre by 0.2
+    // towards it; dragging the -edge the same physical distance should grow
+    // the size by the same 0.4 but shift the centre the other way.
+    int RunColliderMathTest()
+    {
+        bool ok = true;
+        // +X edge dragged outward (amount = +0.4): size grows, centre moves +.
+        ok &= CheckClose(ApplyColliderAxisOffset(0.0f, 0.4f), 0.2f, "offset after +edge drag");
+        ok &= CheckClose(ApplyColliderAxisSize(1.0f, 0.4f, 1.0f), 1.4f, "size after +edge drag");
+        // -X edge dragged further out, i.e. amount = -0.4 (further negative):
+        // size grows the same amount, but the centre moves the other way.
+        ok &= CheckClose(ApplyColliderAxisOffset(0.0f, -0.4f), -0.2f, "offset after -edge drag");
+        ok &= CheckClose(ApplyColliderAxisSize(1.0f, -0.4f, -1.0f), 1.4f, "size after -edge drag");
+        // Dragging an edge inward shrinks the collider, never below the
+        // minimum extent, and never flips sign.
+        ok &= CheckClose(ApplyColliderAxisSize(0.05f, -0.2f, 1.0f), kMinColliderExtent, "size clamps at minimum");
+        // A non-resizing drag (amount = 0) must be a no-op.
+        ok &= CheckClose(ApplyColliderAxisOffset(1.5f, 0.0f), 1.5f, "offset unchanged with no drag");
+        ok &= CheckClose(ApplyColliderAxisSize(1.5f, 0.0f, 1.0f), 1.5f, "size unchanged with no drag");
+
+        if (ok) Jevaing::Internal::Logger::Info("[PASS] Collider edge-resize math keeps the opposite edge fixed");
+        return ok ? 0 : 2;
+    }
+
     int RunEditorInfo()
     {
         Jevaing::Internal::Logger::Info("Editor enabled");
@@ -6683,6 +7574,10 @@ int main(int argc, char** argv)
     {
         return RunEditorInfo();
     }
+    if (argc > 1 && std::string(argv[1]) == "--collider-math-test")
+    {
+        return RunColliderMathTest();
+    }
 
     std::string project;
     for (int index = 1; index < argc; ++index)
@@ -6694,6 +7589,7 @@ int main(int argc, char** argv)
         else if (argument == "--smoke-play") { g_smoke.Mode = SmokeMode::Play; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-play-cancel") { g_smoke.Mode = SmokeMode::PlayCancel; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-simulate") { g_smoke.Mode = SmokeMode::Simulate; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--smoke-undo") { g_smoke.Mode = SmokeMode::Undo; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-cancel-after" && index + 1 < argc)
             g_smoke.CancelAfterSeconds = std::max(0.0, std::atof(argv[++index]));
         else

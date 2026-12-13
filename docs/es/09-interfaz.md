@@ -55,6 +55,9 @@ El canal alfa permite paneles semitransparentes.
 ## Límites
 
 La fuente integrada es de 5×7 píxeles: letras latinas básicas, números y
-puntuación. Las minúsculas se muestran en mayúsculas. No incluye tildes ni ñ:
-usa texto sin acentos dentro del juego o imágenes.
+puntuación. Las minúsculas se muestran en mayúsculas. Ya admite las letras
+acentuadas del español (á é í ó ú ü ñ, y sus mayúsculas) y los signos de
+apertura ¿ ¡ como glifos propios, leídos desde texto UTF-8. Otras letras
+Unicode (acentos de otros idiomas) todavía no están en la fuente y se
+muestran como `?`; para esas usa imágenes o un Text basado en texturas.
 No hay campos de texto, sliders, scroll ni grupos de distribución automática.

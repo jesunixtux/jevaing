@@ -19,7 +19,8 @@ producción equivalente.
 - Sin tilemaps, atlas de sprites, recorte automático o imágenes de nueve zonas.
 - Una cámara principal por tipo; sin render textures.
 - Camera 2D no rota la vista.
-- Fuente integrada 5×7 sin caracteres acentuados ni fuentes TrueType.
+- Fuente integrada 5×7; cubre ASCII más letras acentuadas del español y ¿ ¡,
+  pero no hay fuentes TrueType ni acentos de otros idiomas todavía.
 
 ## Física
 
@@ -42,7 +43,9 @@ producción equivalente.
 
 - Sin Deshacer/Rehacer, ventana de animación o configuración avanzada de importación.
 - Los prefabs se crean con código o archivos de texto, sin modo visual de edición.
-- Las vistas en edición son previsualizaciones; Play ejecuta el juego real.
+- El panel Game también usa el pipeline real de DirectX 11 en modo
+  Edit/Simulate; Scene View (cámara libre, gizmos) sigue siendo una
+  previsualización del editor.
 - macOS/Linux solo tienen el núcleo sin gráficos; Xbox es experimental.
 
 El [roadmap](../../ROADMAP.md) recoge prioridades; el

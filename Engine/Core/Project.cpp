@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -140,6 +141,10 @@ namespace Jevaing
             error = "Asset and scene directories must be separate.";
             return false;
         }
+        if (!config.IconPath.empty() && !ResolvePathChecked(config, config.IconPath, resolved, error))
+        {
+            return false;
+        }
         return true;
     }
 
@@ -228,6 +233,48 @@ namespace Jevaing
             {
                 config.SceneRoot = value;
             }
+            else if (key == "productName")
+            {
+                config.ProductName = value;
+            }
+            else if (key == "companyName")
+            {
+                config.CompanyName = value;
+            }
+            else if (key == "version")
+            {
+                config.Version = value;
+            }
+            else if (key == "description")
+            {
+                config.Description = value;
+            }
+            else if (key == "productId")
+            {
+                config.ProductId = value;
+            }
+            else if (key == "icon")
+            {
+                config.IconPath = value;
+            }
+            else if (key == "windowWidth")
+            {
+                const int parsed = std::atoi(value.c_str());
+                if (parsed > 0) config.DefaultWidth = parsed;
+            }
+            else if (key == "windowHeight")
+            {
+                const int parsed = std::atoi(value.c_str());
+                if (parsed > 0) config.DefaultHeight = parsed;
+            }
+            else if (key == "fullscreen")
+            {
+                config.Fullscreen = value == "1" || value == "true";
+            }
+            else if (key == "resizable")
+            {
+                config.Resizable = !(value == "0" || value == "false");
+            }
         }
 
         if (config.Name.empty())
@@ -269,6 +316,16 @@ namespace Jevaing
                  << "startupScene=" << config.StartupScene << "\n"
                  << "assetRoot=" << config.AssetRoot << "\n"
                  << "sceneRoot=" << config.SceneRoot << "\n";
+            if (!config.ProductName.empty()) file << "productName=" << config.ProductName << "\n";
+            if (!config.CompanyName.empty()) file << "companyName=" << config.CompanyName << "\n";
+            if (!config.Version.empty()) file << "version=" << config.Version << "\n";
+            if (!config.Description.empty()) file << "description=" << config.Description << "\n";
+            if (!config.ProductId.empty()) file << "productId=" << config.ProductId << "\n";
+            if (!config.IconPath.empty()) file << "icon=" << config.IconPath << "\n";
+            file << "windowWidth=" << config.DefaultWidth << "\n"
+                 << "windowHeight=" << config.DefaultHeight << "\n"
+                 << "fullscreen=" << (config.Fullscreen ? 1 : 0) << "\n"
+                 << "resizable=" << (config.Resizable ? 1 : 0) << "\n";
         }, error);
     }
 

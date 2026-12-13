@@ -71,6 +71,16 @@ namespace Jevaing::Internal
         void BeginFrame() override;
         void EndFrame() override;
 
+        // Renders into an offscreen texture instead of a window's swap
+        // chain, for embedding a real-rendered preview (e.g. the editor's
+        // Scene/Game panels) inside another UI via its shader resource view.
+        // device/context are borrowed (AddRef'd, Release'd on destruction),
+        // so callers keep using their own device for everything else, such
+        // as Dear ImGui's own D3D11 backend sharing the same device.
+        bool InitializeOffscreen(ID3D11Device* device, ID3D11DeviceContext* context, int width, int height);
+        bool ResizeOffscreen(int width, int height);
+        ID3D11ShaderResourceView* GetColorTextureView() const { return m_offscreenColorView; }
+
         void Clear(const Color& color) override;
 
         void DrawTriangle(
@@ -124,6 +134,7 @@ namespace Jevaing::Internal
     private:
         bool Create2DPipeline();
         bool CreateRenderTarget(int width, int height);
+        bool CreateOffscreenRenderTarget(int width, int height);
         bool CreateDepthBuffer(int width, int height);
         bool EnsureVertexCapacity(std::size_t requiredVertices);
         ID3D11ShaderResourceView* GetOrCreateTextureView(
@@ -168,6 +179,8 @@ namespace Jevaing::Internal
         ID3D11Device* m_device = nullptr;
         ID3D11DeviceContext* m_context = nullptr;
         ID3D11RenderTargetView* m_renderTargetView = nullptr;
+        ID3D11Texture2D* m_offscreenColorTexture = nullptr;
+        ID3D11ShaderResourceView* m_offscreenColorView = nullptr;
         ID3D11Texture2D* m_depthStencilTexture = nullptr;
         ID3D11DepthStencilView* m_depthStencilView = nullptr;
         ID3D11VertexShader* m_vertexShader2D = nullptr;

@@ -19,7 +19,8 @@ lists honestly what is missing or different, so you can plan around it.
   custom shaders/materials (only base colour + texture).
 - 3D Mesh Renderer has no rotation-aware frustum culling or LOD.
 - 2D: no sprite atlases/slicing (one image per frame), no tilemaps, no 9-slice.
-- Built-in font only (5×7 pixels, ASCII); no TrueType fonts or accented letters.
+- Built-in font only (5×7 pixels); covers ASCII plus Spanish accented letters
+  and ¿ ¡, but no TrueType fonts and no other languages' accented letters yet.
 - No render textures or multiple cameras rendering at once (one primary 3D
   camera and one primary 2D camera).
 
@@ -46,7 +47,8 @@ lists honestly what is missing or different, so you can plan around it.
 
 - No Undo/Redo, no prefab editing mode (prefabs are files created from code or by
   hand), no animation window, no asset import settings.
-- Edit-mode Scene/Game views are editor previews; Play shows the real renderer.
+- The Game panel renders with the real DirectX 11 pipeline in Edit/Simulate
+  mode too; Scene View (free camera, gizmos) still uses an editor preview.
 
 ## Platforms
 

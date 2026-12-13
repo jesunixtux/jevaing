@@ -36,6 +36,7 @@ jobs:
             "--component-roundtrip-test",
             "--build-cancel-test",
             "--gameplay-api-test",
+            "--icon-tool-test",
             "--physics-scene-serialization-test",
             "--physics-info",
             "--physics-2d-test",
@@ -48,6 +49,8 @@ jobs:
           }
           & .\bin\${{ matrix.configuration }}\JevaingEditor.exe --editor-info
           if ($LASTEXITCODE -ne 0) { throw "Editor info smoke failed" }
+          & .\bin\${{ matrix.configuration }}\JevaingEditor.exe --collider-math-test
+          if ($LASTEXITCODE -ne 0) { throw "Collider edit math test failed" }
       - name: Run GPU-backed renderer tests
         shell: pwsh
         run: |
@@ -90,6 +93,8 @@ jobs:
         run: |
           & .\bin\${{ matrix.configuration }}\JevaingSandbox.exe --windows-build-test
           if ($LASTEXITCODE -ne 0) { throw "Windows game export test failed" }
+          & .\bin\${{ matrix.configuration }}\JevaingSandbox.exe --icon-build-test
+          if ($LASTEXITCODE -ne 0) { throw "Project icon/version embedding test failed" }
       - name: Verify optional native modules
         shell: pwsh
         run: |

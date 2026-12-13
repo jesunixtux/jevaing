@@ -11,6 +11,22 @@ namespace Jevaing
         std::string AssetRoot = "Assets";
         std::string SceneRoot = "Scenes";
         std::string ProjectDirectory;
+
+        // Project Settings (0.0.15): identity, window and icon metadata for
+        // Play and exported builds. All optional; empty/zero means "use the
+        // engine default" (see GetEffective* helpers below).
+        std::string ProductName;   // shown as window title / exe metadata; defaults to Name
+        std::string CompanyName;
+        std::string Version = "1.0.0";
+        std::string Description;
+        std::string ProductId;     // free-form identifier, e.g. "com.studio.game"
+        std::string IconPath;      // project-relative PNG/ICO, e.g. "Assets/Icon/icon.png"
+        int DefaultWidth = 1280;
+        int DefaultHeight = 720;
+        bool Fullscreen = false;
+        bool Resizable = true;
+
+        std::string GetEffectiveProductName() const { return ProductName.empty() ? Name : ProductName; }
     };
 
     class Project

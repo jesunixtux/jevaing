@@ -10,6 +10,11 @@ namespace Jevaing::Internal
         std::string Title = "Jevaing";
         int Width = 1280;
         int Height = 720;
+        bool Fullscreen = false;
+        bool Resizable = true;
+        // Absolute path to a .ico file. WindowsWindow loads it for the
+        // window title bar and taskbar icon; empty keeps the system default.
+        std::string IconPath;
     };
 
     class Window

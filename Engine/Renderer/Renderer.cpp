@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <vector>
 
 #include "../Core/Logger.h"
 #include "../Core/Window.h"
@@ -17,9 +18,88 @@ namespace Jevaing
 {
     namespace
     {
-        const char* Glyph5x7(char character)
+        // Decodes UTF-8 into Unicode codepoints. Invalid/incomplete sequences
+        // become U+FFFD so layout never desyncs from garbled bytes.
+        std::vector<char32_t> DecodeUtf8(const std::string& text)
         {
-            switch (static_cast<char>(std::toupper(static_cast<unsigned char>(character))))
+            std::vector<char32_t> codepoints;
+            codepoints.reserve(text.size());
+            std::size_t i = 0;
+            while (i < text.size())
+            {
+                const unsigned char lead = static_cast<unsigned char>(text[i]);
+                int extraBytes = 0;
+                char32_t codepoint = 0;
+                if ((lead & 0x80) == 0x00) { codepoint = lead; extraBytes = 0; }
+                else if ((lead & 0xE0) == 0xC0) { codepoint = lead & 0x1F; extraBytes = 1; }
+                else if ((lead & 0xF0) == 0xE0) { codepoint = lead & 0x0F; extraBytes = 2; }
+                else if ((lead & 0xF8) == 0xF0) { codepoint = lead & 0x07; extraBytes = 3; }
+                else { codepoints.push_back(0xFFFD); ++i; continue; }
+
+                const bool haveEnoughBytes = i + static_cast<std::size_t>(extraBytes) < text.size();
+                if (extraBytes > 0 && !haveEnoughBytes) { codepoints.push_back(0xFFFD); ++i; continue; }
+                bool valid = true;
+
+                ++i;
+                for (int b = 0; b < extraBytes && valid; ++b)
+                {
+                    const unsigned char cont = static_cast<unsigned char>(text[i]);
+                    if ((cont & 0xC0) != 0x80) { valid = false; break; }
+                    codepoint = (codepoint << 6) | (cont & 0x3F);
+                    ++i;
+                }
+                codepoints.push_back(valid ? codepoint : 0xFFFD);
+            }
+            return codepoints;
+        }
+
+        // Unicode codepoints for the Spanish letters/punctuation this font
+        // supports, spelled as explicit hex values (not character literals)
+        // so the result never depends on the source file's encoding.
+        constexpr char32_t kLowerAAcute = 0x00E1, kUpperAAcute = 0x00C1;
+        constexpr char32_t kLowerEAcute = 0x00E9, kUpperEAcute = 0x00C9;
+        constexpr char32_t kLowerIAcute = 0x00ED, kUpperIAcute = 0x00CD;
+        constexpr char32_t kLowerOAcute = 0x00F3, kUpperOAcute = 0x00D3;
+        constexpr char32_t kLowerUAcute = 0x00FA, kUpperUAcute = 0x00DA;
+        constexpr char32_t kLowerUDiaeresis = 0x00FC, kUpperUDiaeresis = 0x00DC;
+        constexpr char32_t kLowerNTilde = 0x00F1, kUpperNTilde = 0x00D1;
+        constexpr char32_t kInvertedQuestion = 0x00BF;
+        constexpr char32_t kInvertedExclamation = 0x00A1;
+
+        // Maps accented lowercase Latin-1 letters (and plain ASCII) to the
+        // single glyph this font keeps per letter (it has no separate
+        // lowercase shapes, matching the rest of the alphabet).
+        char32_t NormalizeGlyphCodepoint(char32_t codepoint)
+        {
+            if (codepoint >= U'a' && codepoint <= U'z') return codepoint - 32;
+            if (codepoint == kLowerAAcute) return kUpperAAcute;
+            if (codepoint == kLowerEAcute) return kUpperEAcute;
+            if (codepoint == kLowerIAcute) return kUpperIAcute;
+            if (codepoint == kLowerOAcute) return kUpperOAcute;
+            if (codepoint == kLowerUAcute) return kUpperUAcute;
+            if (codepoint == kLowerUDiaeresis) return kUpperUDiaeresis;
+            if (codepoint == kLowerNTilde) return kUpperNTilde;
+            return codepoint;
+        }
+
+        const char* Glyph5x7(char32_t codepointRaw)
+        {
+            const char32_t codepoint = NormalizeGlyphCodepoint(codepointRaw);
+            // Spanish accented letters and inverted punctuation. The font has
+            // no room to overlay a diacritic on the existing 7-row ASCII
+            // shapes, so these are standalone glyphs: row 0 carries the
+            // accent (acute tick / dieresis dots / tilde bar) and the
+            // remaining 6 rows draw a simplified letter body.
+            if (codepoint == kUpperAAcute) return "00100" "01110" "10001" "11111" "10001" "10001" "10001";
+            if (codepoint == kUpperEAcute) return "00100" "11111" "10000" "11110" "10000" "10000" "11111";
+            if (codepoint == kUpperIAcute) return "00100" "01110" "00100" "00100" "00100" "00100" "01110";
+            if (codepoint == kUpperOAcute) return "00100" "01110" "10001" "10001" "10001" "10001" "01110";
+            if (codepoint == kUpperUAcute) return "00100" "10001" "10001" "10001" "10001" "10001" "01110";
+            if (codepoint == kUpperUDiaeresis) return "01010" "10001" "10001" "10001" "10001" "10001" "01110";
+            if (codepoint == kUpperNTilde) return "01110" "10001" "11001" "10101" "10011" "10001" "10001";
+            if (codepoint == kInvertedQuestion) return "00100" "00000" "00100" "01000" "10001" "10001" "01110";
+            if (codepoint == kInvertedExclamation) return "00100" "00000" "00100" "00100" "00100" "00100" "00100";
+            switch (static_cast<char>(codepoint <= 0x7F ? codepoint : '?'))
             {
                 case 'A': return "01110100011000111111100011000110001";
                 case 'B': return "11110100011000111110100011000111110";
@@ -88,7 +168,8 @@ namespace Jevaing
     {
         if (text.empty() || height <= 0.0f) return 0.0f;
         const float pixelX = height / 7.0f / (std::max)(0.1f, Screen::AspectRatio());
-        return pixelX * 6.0f * static_cast<float>(text.size()) - pixelX;
+        const std::size_t count = DecodeUtf8(text).size();
+        return pixelX * 6.0f * static_cast<float>(count) - pixelX;
     }
 
     void Graphics2D::DrawSpriteQuad(const std::shared_ptr<const Texture2D>& texture,
@@ -108,17 +189,19 @@ namespace Jevaing
         float height, const Color& color)
     {
         if (text.empty() || height <= 0.0f) return;
+        const std::vector<char32_t> codepoints = DecodeUtf8(text);
+        if (codepoints.empty()) return;
         const float pixel = height / 7.0f;
         // -1..1 is stretched to the window, so divide X by the aspect ratio to
         // keep the 5x7 glyph pixels square.
         const float pixelX = pixel / (std::max)(0.1f, Screen::AspectRatio());
         const float advance = pixelX * 6.0f;
-        const float totalWidth = advance * static_cast<float>(text.size()) - pixelX;
+        const float totalWidth = advance * static_cast<float>(codepoints.size()) - pixelX;
         const float startX = center.X - totalWidth * 0.5f + pixelX * 0.5f;
         const float top = center.Y + height * 0.5f - pixel * 0.5f;
-        for (size_t characterIndex = 0; characterIndex < text.size(); ++characterIndex)
+        for (size_t characterIndex = 0; characterIndex < codepoints.size(); ++characterIndex)
         {
-            const char* glyph = Glyph5x7(text[characterIndex]);
+            const char* glyph = Glyph5x7(codepoints[characterIndex]);
             for (int row = 0; row < 7; ++row)
             {
                 for (int column = 0; column < 5; ++column)

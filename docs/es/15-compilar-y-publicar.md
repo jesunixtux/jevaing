@@ -1,5 +1,13 @@
 # 15. Compilar y publicar
 
+## Icono y metadatos de versión
+
+Configura un icono, nombre del juego, estudio y versión en **Project
+Settings** (ver [02-editor.md](02-editor.md)) antes de compilar. Se incrustan
+como un recurso Win32 real: el icono aparece en la barra de tareas, la barra
+de título y el Explorador, y los metadatos se ven en Propiedades → Detalles
+del ejecutable.
+
 ## Desde el editor
 
 1. Abre Build Settings y marca todas las escenas necesarias.
