@@ -1199,9 +1199,8 @@ namespace Jevaing
         return loaded;
     }
 
-    bool Scene::Save(const std::string& path, std::string& error) const
+    std::string Scene::SerializeToText() const
     {
-        error.clear();
         std::ostringstream file;
 
         file << "scene=" << m_name << "\n";
@@ -1232,6 +1231,8 @@ namespace Jevaing
             if (entity.Layer != 0) file << "layer=" << entity.Layer << "\n";
             for (const std::string& script : entity.Scripts)
                 file << "script=" << script << "\n";
+            for (const ScriptFieldValue& field : entity.ScriptFieldValues)
+                file << "scriptfield=" << field.ScriptPath << "|" << field.FieldName << "|" << field.Value << "\n";
 
             if (entity.Camera2D)
             {
@@ -1417,8 +1418,20 @@ namespace Jevaing
             file << "[/entity]\n\n";
         }
 
+        return file.str();
+    }
+
+    bool Scene::Save(const std::string& path, std::string& error) const
+    {
+        error.clear();
+        const std::string content = SerializeToText();
         return Internal::WriteAtomicFile(path, [&](std::ostream& output)
-        { output << file.str(); }, error);
+        { output << content; }, error);
+    }
+
+    std::string Scene::SaveToString() const
+    {
+        return SerializeToText();
     }
 
     bool Scene::LoadFromFile(
@@ -1452,14 +1465,41 @@ namespace Jevaing
         std::string& error
     )
     {
-        error.clear();
         std::ifstream file(path);
 
         if (!file)
         {
+            error.clear();
             error = "Failed to open scene file: " + path;
             return false;
         }
+
+        return LoadFromStream(file, path, assetRoot, scene, error);
+    }
+
+    bool Scene::LoadFromString(
+        const std::string& content,
+        const std::string& assetRoot,
+        Scene& scene,
+        std::string& error
+    )
+    {
+        std::istringstream stream(content);
+        return LoadFromStream(stream, "<memory>", assetRoot, scene, error);
+    }
+
+    // label identifies the source in error messages only (a file path, or
+    // "<memory>" for an in-memory snapshot); the parsing logic itself only
+    // ever reads from the generic stream.
+    bool Scene::LoadFromStream(
+        std::istream& file,
+        const std::string& path,
+        const std::string& assetRoot,
+        Scene& scene,
+        std::string& error
+    )
+    {
+        error.clear();
 
         Scene loaded;
         SceneEntity* current = nullptr;
@@ -1688,6 +1728,33 @@ namespace Jevaing
                     return false;
                 }
                 current->Scripts.push_back(value);
+            }
+            else if (key == "scriptfield")
+            {
+                const std::size_t firstBar = value.find('|');
+                const std::size_t secondBar = firstBar == std::string::npos
+                    ? std::string::npos : value.find('|', firstBar + 1);
+                if (firstBar == std::string::npos || secondBar == std::string::npos)
+                {
+                    error = ParseError(key, lineNumber, path);
+                    return false;
+                }
+                const std::string scriptPath = value.substr(0, firstBar);
+                const std::string fieldName = value.substr(firstBar + 1, secondBar - firstBar - 1);
+                const std::filesystem::path script(scriptPath);
+                if (scriptPath.empty() || fieldName.empty() || script.is_absolute() ||
+                    script.lexically_normal().generic_string() != scriptPath ||
+                    std::find(script.begin(), script.end(), "..") != script.end() ||
+                    script.extension() != ".cpp")
+                {
+                    error = ParseError(key, lineNumber, path);
+                    return false;
+                }
+                ScriptFieldValue field;
+                field.ScriptPath = scriptPath;
+                field.FieldName = fieldName;
+                field.Value = value.substr(secondBar + 1);
+                current->ScriptFieldValues.push_back(std::move(field));
             }
             else if (key == "camera.primary")
             {

@@ -231,6 +231,18 @@ namespace Jevaing::Internal
             {
                 options.IconBuildTest = true;
             }
+            else if (argument == "--undo-snapshot-benchmark")
+            {
+                options.UndoSnapshotBenchmark = true;
+            }
+            else if (argument == "--offscreen-resize-test")
+            {
+                options.OffscreenResizeTest = true;
+            }
+            else if (argument == "--draw-call-count-test")
+            {
+                options.DrawCallCountTest = true;
+            }
             else if (argument == "--gameplay-api-test")
             {
                 options.GameplayApiTest = true;

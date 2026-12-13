@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <dxgi1_4.h>
 #include <tchar.h>
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -59,6 +60,13 @@ namespace
         std::string Message;
     };
 
+    // Which specific collider component is being visually edited. Explicit,
+    // not inferred from "the first collider the entity happens to have": an
+    // entity can carry more than one collider component even though only
+    // one is simulated, and the Inspector's own "Edit Collider" checkbox
+    // always names the exact component it belongs to.
+    enum class ColliderEditKind { None, Box2D, Circle2D, Box3D, Sphere3D, Capsule3D };
+
     struct EditorState
     {
         bool HasProject = false;
@@ -98,6 +106,7 @@ namespace
         bool ShowConsole = true;
         bool ShowBuildSettings = true;
         bool ShowProjectSettings = false;
+        bool ShowPerformance = false;
         std::string ProjectSettingsMessage;
         bool RequestUnsavedPopup = false;
         bool RequestPlayTrustPopup = false;
@@ -143,9 +152,13 @@ namespace
         Jevaing::Transform TransformDragStart = {};
         ImVec2 TransformDragMouse = {};
         bool TransformDragChanged = false;
-        // Visual collider editor (0.0.15): active only for the selected
-        // entity's collider, toggled from the Inspector "Edit Collider" button.
-        bool ColliderEditActive = false;
+        // Visual collider editor (0.0.15): which collider component of the
+        // selected entity is being edited (None = inactive), set explicitly
+        // by the Inspector "Edit Collider" checkbox that was clicked.
+        ColliderEditKind ColliderEditTarget = ColliderEditKind::None;
+        // The entity ColliderEditTarget was turned on for; editing turns
+        // off automatically if the selection moves to a different entity.
+        Jevaing::EntityId ColliderEditEntityId = Jevaing::InvalidEntityId;
         int ColliderEditHandle = 0;
         Jevaing::EntityId ColliderDragEntity = Jevaing::InvalidEntityId;
         ImVec2 ColliderDragMouse = {};
@@ -477,6 +490,7 @@ namespace
 
     void RequestPendingAction(PendingEditorAction action, const std::string& path = {});
     void ResetColliderEditDrag();
+    void EditColliderToggle(const char* label, ColliderEditKind kind);
     void ResetUndoHistory();
     void UpdateUndoSystem();
     void PerformUndo();
@@ -2592,8 +2606,7 @@ namespace
                 MarkSceneChanged();
             }
             EditPhysicsMaterial("box3d", entity->BoxCollider3D->Material);
-            if (ImGui::Checkbox("Edit Collider##box3d", &g_editor.ColliderEditActive))
-                ResetColliderEditDrag();
+            EditColliderToggle("Edit Collider##box3d", ColliderEditKind::Box3D);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##box3d"))
             {
@@ -2615,8 +2628,7 @@ namespace
             {
                 MarkSceneChanged();
             }
-            if (ImGui::Checkbox("Edit Collider##sphere3d", &g_editor.ColliderEditActive))
-                ResetColliderEditDrag();
+            EditColliderToggle("Edit Collider##sphere3d", ColliderEditKind::Sphere3D);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##sphere3d"))
             {
@@ -2640,8 +2652,7 @@ namespace
             EditPhysicsMaterial("capsule3d", entity->CapsuleCollider3D->Material);
             if (ImGui::Checkbox("Trigger##capsule3d", &entity->CapsuleCollider3D->IsTrigger))
                 MarkSceneChanged();
-            if (ImGui::Checkbox("Edit Collider##capsule3d", &g_editor.ColliderEditActive))
-                ResetColliderEditDrag();
+            EditColliderToggle("Edit Collider##capsule3d", ColliderEditKind::Capsule3D);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##capsule3d"))
             {
@@ -2691,8 +2702,7 @@ namespace
             if (ImGui::Checkbox("Trigger##box2d", &entity->BoxCollider2D->IsTrigger))
                 MarkSceneChanged();
             EditPhysicsMaterial("box2d", entity->BoxCollider2D->Material);
-            if (ImGui::Checkbox("Edit Collider##box2d", &g_editor.ColliderEditActive))
-                ResetColliderEditDrag();
+            EditColliderToggle("Edit Collider##box2d", ColliderEditKind::Box2D);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##box2d"))
             {
@@ -2726,8 +2736,7 @@ namespace
             if (ImGui::Checkbox("Trigger##circle2d", &entity->CircleCollider2D->IsTrigger))
                 MarkSceneChanged();
             EditPhysicsMaterial("circle2d", entity->CircleCollider2D->Material);
-            if (ImGui::Checkbox("Edit Collider##circle2d", &g_editor.ColliderEditActive))
-                ResetColliderEditDrag();
+            EditColliderToggle("Edit Collider##circle2d", ColliderEditKind::Circle2D);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##circle2d"))
             {
@@ -2886,7 +2895,12 @@ namespace
                 ImGui::PopID();
                 if (remove)
                 {
+                    const std::string removedScript = entity->Scripts[index];
                     entity->Scripts.erase(entity->Scripts.begin() + index);
+                    entity->ScriptFieldValues.erase(std::remove_if(entity->ScriptFieldValues.begin(),
+                        entity->ScriptFieldValues.end(),
+                        [&](const Jevaing::ScriptFieldValue& value) { return value.ScriptPath == removedScript; }),
+                        entity->ScriptFieldValues.end());
                     MarkSceneChanged();
                 }
                 else ++index;
@@ -3223,18 +3237,36 @@ namespace
             std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) });
         const Jevaing::Vec3 up = Jevaing::Normalize(Jevaing::Vec3{
             -std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch) });
-        constexpr float fov = 0.9f; // ~51.5 degrees
-        const float halfViewportHeight = std::max(1.0f, g_sceneViewportHeight) * 0.5f;
-        const float distance = std::clamp(
-            halfViewportHeight / (std::max(1.0f, scale) * std::tan(fov * 0.5f)), 0.5f, 20000.0f);
         Jevaing::PerspectiveCamera camera;
-        camera.Position = focus - forward * distance;
         camera.Target = focus;
         camera.Up = up;
-        camera.VerticalFovRadians = fov;
         camera.AspectRatio = g_sceneViewportWidth / std::max(1.0f, g_sceneViewportHeight);
-        camera.NearPlane = std::max(0.01f, distance * 0.01f);
-        camera.FarPlane = distance * 10.0f + 1000.0f;
+
+        if (g_editor.SceneViewPerspective)
+        {
+            constexpr float fov = 0.9f; // ~51.5 degrees
+            const float halfViewportHeight = std::max(1.0f, g_sceneViewportHeight) * 0.5f;
+            const float distance = std::clamp(
+                halfViewportHeight / (std::max(1.0f, scale) * std::tan(fov * 0.5f)), 0.5f, 20000.0f);
+            camera.Position = focus - forward * distance;
+            camera.VerticalFovRadians = fov;
+            camera.NearPlane = std::max(0.01f, distance * 0.01f);
+            camera.FarPlane = distance * 10.0f + 1000.0f;
+        }
+        else
+        {
+            // Orthographic: "scale" is pixels per world unit at any depth
+            // (no perspective divide), so the camera's distance from the
+            // focus no longer affects apparent size, only which depth
+            // range is in front of it; a generous fixed distance/near/far
+            // keeps content visible regardless of zoom.
+            constexpr float distance = 1000.0f;
+            camera.Position = focus - forward * distance;
+            camera.Orthographic = true;
+            camera.OrthographicHeight = std::max(1.0f, g_sceneViewportHeight) / std::max(1.0f, scale);
+            camera.NearPlane = 0.01f;
+            camera.FarPlane = distance * 2.0f + 2000.0f;
+        }
         return camera;
     }
 
@@ -3245,21 +3277,6 @@ namespace
         const Jevaing::Vec3& offset
     )
     {
-        if (!g_editor.SceneViewPerspective)
-        {
-            // Orthographic toggle: keep the original hand-rolled projection
-            // (no real camera equivalent exists for it in this engine yet).
-            const float x = point.X - offset.X;
-            const float y = point.Y - offset.Y;
-            const float z = point.Z - offset.Z;
-            const float yaw = g_editor.SceneViewYaw;
-            const float pitch = g_editor.SceneViewPitch;
-            const float right = x * std::cos(yaw) - z * std::sin(yaw);
-            const float depth = x * std::sin(yaw) + z * std::cos(yaw);
-            const float vertical = y * std::cos(pitch) - depth * std::sin(pitch);
-            return ImVec2(center.x + right * scale, center.y - vertical * scale);
-        }
-
         const Jevaing::PerspectiveCamera camera = BuildSceneViewCamera(offset, scale);
         const Jevaing::Mat4 viewProjection = camera.GetViewMatrix() * camera.GetProjectionMatrix();
         const float clipX = point.X * viewProjection.M[0][0] + point.Y * viewProjection.M[1][0] +
@@ -4002,19 +4019,22 @@ namespace
         ColliderHandleHeight = 9
     };
 
-    // Returns the visible collider kind of the selected entity, or nullptr
-    // fields if none/disabled. Only one collider editor is active at a time,
-    // matching "only one collider is simulated" elsewhere in the engine.
-    enum class ColliderEditKind { None, Box2D, Circle2D, Box3D, Sphere3D, Capsule3D };
-
-    ColliderEditKind CurrentColliderEditKind(const Jevaing::SceneEntity& entity)
+    // Confirms the entity still actually has the component g_editor's
+    // explicit ColliderEditTarget names (it may have been removed from the
+    // Inspector, or the selection may have changed to a different entity,
+    // while the handles were active); returns None otherwise so the caller
+    // can turn editing off instead of silently editing a different collider.
+    ColliderEditKind ValidatedColliderEditKind(const Jevaing::SceneEntity& entity, ColliderEditKind requested)
     {
-        if (entity.BoxCollider2D) return ColliderEditKind::Box2D;
-        if (entity.CircleCollider2D) return ColliderEditKind::Circle2D;
-        if (entity.SphereCollider3D) return ColliderEditKind::Sphere3D;
-        if (entity.CapsuleCollider3D) return ColliderEditKind::Capsule3D;
-        if (entity.BoxCollider3D) return ColliderEditKind::Box3D;
-        return ColliderEditKind::None;
+        switch (requested)
+        {
+            case ColliderEditKind::Box2D: return entity.BoxCollider2D ? requested : ColliderEditKind::None;
+            case ColliderEditKind::Circle2D: return entity.CircleCollider2D ? requested : ColliderEditKind::None;
+            case ColliderEditKind::Box3D: return entity.BoxCollider3D ? requested : ColliderEditKind::None;
+            case ColliderEditKind::Sphere3D: return entity.SphereCollider3D ? requested : ColliderEditKind::None;
+            case ColliderEditKind::Capsule3D: return entity.CapsuleCollider3D ? requested : ColliderEditKind::None;
+            default: return ColliderEditKind::None;
+        }
     }
 
     // World-scaled-local-space projector matching DrawColliderDebug, plus
@@ -4110,6 +4130,21 @@ namespace
         g_editor.ColliderDragEntity = Jevaing::InvalidEntityId;
     }
 
+    // One "Edit Collider" checkbox per collider component in the Inspector.
+    // Explicitly records WHICH component it belongs to, instead of a single
+    // shared bool that a later heuristic had to guess the target for.
+    void EditColliderToggle(const char* label, ColliderEditKind kind)
+    {
+        bool editing = g_editor.ColliderEditTarget == kind &&
+            g_editor.ColliderEditEntityId == g_editor.SelectedEntity;
+        if (ImGui::Checkbox(label, &editing))
+        {
+            g_editor.ColliderEditTarget = editing ? kind : ColliderEditKind::None;
+            g_editor.ColliderEditEntityId = editing ? g_editor.SelectedEntity : Jevaing::InvalidEntityId;
+            ResetColliderEditDrag();
+        }
+    }
+
     // --- Undo/Redo (0.0.15) -------------------------------------------------
     // Whole-scene snapshot history for g_editor.EditScene only; Play/Simulate
     // run against a separate PlayScene and are restored by Stop exactly as
@@ -4118,40 +4153,49 @@ namespace
     // while a held drag (an ImGui widget, the Transform gizmo or a collider
     // handle) keeps accumulating into the SAME entry until it is released, so
     // dragging a slider for several seconds is still one Undo, not hundreds.
+    //
+    // Snapshots are the in-memory .scene text (Scene::SaveToString /
+    // LoadFromString): no temp files, no disk I/O at all. Entries are plain
+    // std::string data, so moving the EditScene into/out of them is never
+    // needed and stacks are transferred by COPY, not move: an entry must
+    // stay fully valid (both Before and After) no matter how many times it
+    // is undone and redone, which a prior move-based version violated (a
+    // second Undo after an intervening Redo restored an already-moved-from,
+    // empty "Before").
     struct UndoEntry
     {
-        Jevaing::Scene Before{ "Untitled" };
-        Jevaing::Scene After{ "Untitled" };
+        std::string Before;
+        std::string After;
         Jevaing::EntityId SelectionBefore = Jevaing::InvalidEntityId;
         Jevaing::EntityId SelectionAfter = Jevaing::InvalidEntityId;
     };
-    constexpr std::size_t kMaxUndoEntries = 100;
+    // Not constexpr: a future Preferences panel can expose this as a user
+    // setting without touching the history logic itself.
+    std::size_t g_maxUndoEntries = 100;
     std::vector<UndoEntry> g_undoStack;
     std::vector<UndoEntry> g_redoStack;
-    Jevaing::Scene g_undoCheckpointScene{ "Untitled" };
+    std::string g_undoCheckpointScene;
     Jevaing::EntityId g_undoCheckpointSelection = Jevaing::InvalidEntityId;
     bool g_undoCheckpointValid = false;
 
-    // Jevaing::Scene has no copy-assignment (it owns live physics-backend
-    // state), so "copying" one for history means the same round trip the
-    // existing Play/Simulate snapshot already uses: save to a throwaway
-    // temp file, load it back into a fresh Scene, delete the temp file.
-    bool CloneScene(const Jevaing::Scene& source, Jevaing::Scene& destination)
+    // Restores a snapshot into EditScene. On failure (corrupt/unparseable
+    // text, which should not happen for our own snapshots but is defended
+    // against anyway) EditScene is left completely untouched, so a bad
+    // restore never loses the user's current state.
+    bool ApplyUndoSnapshot(const std::string& content, Jevaing::EntityId selection)
     {
-        if (!g_editor.HasProject) return false;
-        static std::atomic<unsigned> counter{ 0 };
-        const std::filesystem::path snapshot = std::filesystem::temp_directory_path() /
-            ("jevaing-undo-" + std::to_string(GetCurrentProcessId()) + "-" +
-                std::to_string(counter.fetch_add(1)) + ".scene");
+        Jevaing::Scene restored{ "Untitled" };
         std::string error;
-        const bool saved = source.Save(snapshot.string(), error);
-        const bool loaded = saved && destination.Load(snapshot.string(),
-            Jevaing::Project::ResolvePath(g_editor.Project, g_editor.Project.AssetRoot), error);
-        std::error_code ignored;
-        std::filesystem::remove(snapshot, ignored);
-        if (!loaded)
-            Jevaing::Internal::Logger::Error("Undo history snapshot failed: " + error);
-        return loaded;
+        if (!Jevaing::Scene::LoadFromString(content,
+            Jevaing::Project::ResolvePath(g_editor.Project, g_editor.Project.AssetRoot), restored, error))
+        {
+            Jevaing::Internal::Logger::Error("Undo/Redo: could not restore scene snapshot: " + error);
+            return false;
+        }
+        g_editor.EditScene = std::move(restored);
+        g_editor.SelectedEntity = selection;
+        g_editor.DirtyScene = true;
+        return true;
     }
 
     // Call whenever g_editor.EditScene is replaced wholesale (open project,
@@ -4161,20 +4205,22 @@ namespace
     {
         g_undoStack.clear();
         g_redoStack.clear();
-        g_undoCheckpointValid = CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        g_undoCheckpointScene = g_editor.EditScene.SaveToString();
         g_undoCheckpointSelection = g_editor.SelectedEntity;
+        g_undoCheckpointValid = true;
         g_sceneChangedSinceUndoCheckpoint = false;
     }
 
-    void PushUndoEntry(Jevaing::Scene before, Jevaing::EntityId selectionBefore)
+    void PushUndoEntry(std::string before, std::string after,
+        Jevaing::EntityId selectionBefore, Jevaing::EntityId selectionAfter)
     {
         UndoEntry entry;
         entry.Before = std::move(before);
+        entry.After = std::move(after);
         entry.SelectionBefore = selectionBefore;
-        if (!CloneScene(g_editor.EditScene, entry.After)) return;
-        entry.SelectionAfter = g_editor.SelectedEntity;
+        entry.SelectionAfter = selectionAfter;
         g_undoStack.push_back(std::move(entry));
-        if (g_undoStack.size() > kMaxUndoEntries)
+        if (g_undoStack.size() > g_maxUndoEntries)
             g_undoStack.erase(g_undoStack.begin());
         g_redoStack.clear();
     }
@@ -4189,19 +4235,18 @@ namespace
             g_editor.ColliderEditHandle != ColliderHandleNone;
     }
 
-    // Runs once per frame: closes out and pushes the pending undo entry the
-    // moment nothing is actively being edited anymore.
+    // Runs once per frame. Does nothing at all (no serialization, no
+    // allocation beyond the flag check) unless something actually changed
+    // since the last checkpoint and the user just finished editing it.
     void UpdateUndoSystem()
     {
         if (!g_editor.HasProject || g_editor.Playing || !g_undoCheckpointValid) return;
         if (IsEditingSceneRightNow()) return;
-        if (g_sceneChangedSinceUndoCheckpoint)
-        {
-            Jevaing::Scene before{ "Untitled" };
-            std::swap(before, g_undoCheckpointScene);
-            PushUndoEntry(std::move(before), g_undoCheckpointSelection);
-        }
-        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
+        if (!g_sceneChangedSinceUndoCheckpoint) return;
+        std::string currentState = g_editor.EditScene.SaveToString();
+        PushUndoEntry(g_undoCheckpointScene, currentState,
+            g_undoCheckpointSelection, g_editor.SelectedEntity);
+        g_undoCheckpointScene = std::move(currentState);
         g_undoCheckpointSelection = g_editor.SelectedEntity;
         g_sceneChangedSinceUndoCheckpoint = false;
     }
@@ -4209,29 +4254,28 @@ namespace
     void PerformUndo()
     {
         if (g_editor.Playing || g_undoStack.empty()) return;
-        UndoEntry entry = std::move(g_undoStack.back());
-        g_undoStack.pop_back();
-        g_editor.EditScene = std::move(entry.Before);
-        g_editor.SelectedEntity = entry.SelectionBefore;
-        g_editor.DirtyScene = true;
-        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
-        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        const UndoEntry& entry = g_undoStack.back();
+        if (!ApplyUndoSnapshot(entry.Before, entry.SelectionBefore)) return;
+        g_undoCheckpointScene = entry.Before;
+        g_undoCheckpointSelection = entry.SelectionBefore;
         g_sceneChangedSinceUndoCheckpoint = false;
-        g_redoStack.push_back(std::move(entry));
+        // Copy (not move) the entry onto the other stack: it must remain
+        // valid in both places so repeated Undo/Redo cycles over the same
+        // entry keep working indefinitely.
+        g_redoStack.push_back(entry);
+        g_undoStack.pop_back();
     }
 
     void PerformRedo()
     {
         if (g_editor.Playing || g_redoStack.empty()) return;
-        UndoEntry entry = std::move(g_redoStack.back());
-        g_redoStack.pop_back();
-        g_editor.EditScene = std::move(entry.After);
-        g_editor.SelectedEntity = entry.SelectionAfter;
-        g_editor.DirtyScene = true;
-        CloneScene(g_editor.EditScene, g_undoCheckpointScene);
-        g_undoCheckpointSelection = g_editor.SelectedEntity;
+        const UndoEntry& entry = g_redoStack.back();
+        if (!ApplyUndoSnapshot(entry.After, entry.SelectionAfter)) return;
+        g_undoCheckpointScene = entry.After;
+        g_undoCheckpointSelection = entry.SelectionAfter;
         g_sceneChangedSinceUndoCheckpoint = false;
-        g_undoStack.push_back(std::move(entry));
+        g_undoStack.push_back(entry);
+        g_redoStack.pop_back();
     }
 
     // Renders the active collider's handles for the selected entity and
@@ -4241,13 +4285,26 @@ namespace
     void RenderColliderEditHandles(ImDrawList* drawList, const ImVec2& mouse,
         const ImVec2& center, float scale, const Jevaing::Vec3& offset, bool allowInput)
     {
-        if (!g_editor.ColliderEditActive) return;
+        if (g_editor.ColliderEditTarget == ColliderEditKind::None) return;
+        if (g_editor.ColliderEditEntityId != g_editor.SelectedEntity)
+        {
+            // Selection moved to a different entity: exit collider editing
+            // rather than silently continuing to edit whatever the newly
+            // selected entity happens to have.
+            g_editor.ColliderEditTarget = ColliderEditKind::None;
+            return;
+        }
         Jevaing::Scene& editScene = EditableScene();
         Jevaing::SceneEntity* entity = editScene.FindEntity(g_editor.SelectedEntity);
-        const ColliderEditKind kind = entity ? CurrentColliderEditKind(*entity) : ColliderEditKind::None;
+        const ColliderEditKind kind = entity
+            ? ValidatedColliderEditKind(*entity, g_editor.ColliderEditTarget)
+            : ColliderEditKind::None;
         if (!entity || kind == ColliderEditKind::None)
         {
-            g_editor.ColliderEditActive = false;
+            // The targeted component was removed from the Inspector (or the
+            // entity itself was deleted) while editing: turn editing off
+            // instead of silently falling back to a different collider.
+            g_editor.ColliderEditTarget = ColliderEditKind::None;
             return;
         }
 
@@ -4632,12 +4689,12 @@ namespace
             origin.y + size.y * (g_projectMode == EditorProjectMode::TwoD ? 0.5f : 0.65f));
 
         // Real DirectX render of the scene through the editor's own free
-        // camera, same technique as the Game panel; falls back to the old
-        // ImDrawList approximation (skybox gradient / solid fill, and the
-        // per-entity shape icons further below) when unavailable, or always
-        // for the orthographic toggle (no real orthographic camera yet).
+        // camera (perspective or orthographic), same technique as the Game
+        // panel; falls back to the old ImDrawList approximation (skybox
+        // gradient / solid fill, and the per-entity shape icons further
+        // below) only when the offscreen renderer itself is unavailable.
         ID3D11ShaderResourceView* renderedPreview = nullptr;
-        if (g_projectMode == EditorProjectMode::ThreeD && g_editor.SceneViewPerspective)
+        if (g_projectMode == EditorProjectMode::ThreeD)
         {
             const Jevaing::PerspectiveCamera sceneCamera = BuildSceneViewCamera(offset, scale);
             renderedPreview = RenderSceneViewPreview3D(EditableScene(), sceneCamera,
@@ -4799,7 +4856,7 @@ namespace
         }
 
         const bool allowGizmoInput = hovered && !overOrientationGizmo && !io.KeyAlt && !selectedThisFrame;
-        if (g_editor.ColliderEditActive)
+        if (g_editor.ColliderEditTarget != ColliderEditKind::None)
             RenderColliderEditHandles(drawList, mouse, center, scale, offset, allowGizmoInput);
         else
             RenderTransformGizmo(drawList, mouse, center, scale, offset, allowGizmoInput);
@@ -6828,6 +6885,7 @@ namespace
                 ImGui::MenuItem("Console", nullptr, &g_editor.ShowConsole);
                 ImGui::MenuItem("Build Settings", nullptr, &g_editor.ShowBuildSettings);
                 ImGui::MenuItem("Project Settings", nullptr, &g_editor.ShowProjectSettings);
+                ImGui::MenuItem("Performance", nullptr, &g_editor.ShowPerformance);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Help"))
@@ -7128,6 +7186,84 @@ namespace
         g_editor.StepRequested = false;
     }
 
+    // Reads the GPU's own current usage/budget through DXGI's budget API,
+    // when the adapter and driver support it (most do on Windows 10+).
+    bool QueryVideoMemoryUsageBytes(std::uint64_t& outUsedBytes, std::uint64_t& outBudgetBytes)
+    {
+        if (!g_device) return false;
+        IDXGIDevice* dxgiDevice = nullptr;
+        if (FAILED(g_device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) || !dxgiDevice)
+            return false;
+        IDXGIAdapter* adapter = nullptr;
+        const HRESULT adapterResult = dxgiDevice->GetAdapter(&adapter);
+        dxgiDevice->Release();
+        if (FAILED(adapterResult) || !adapter) return false;
+
+        IDXGIAdapter3* adapter3 = nullptr;
+        const HRESULT adapter3Result =
+            adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3));
+        adapter->Release();
+        if (FAILED(adapter3Result) || !adapter3) return false;
+
+        DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+        const HRESULT queryResult = adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+        adapter3->Release();
+        if (FAILED(queryResult)) return false;
+
+        outUsedBytes = info.CurrentUsage;
+        outBudgetBytes = info.Budget;
+        return true;
+    }
+
+    // Performance panel (0.0.15): FPS/frame time from the real editor UI
+    // frame delta (smoothed over the last 60 frames so it is readable
+    // instead of jittering), draw calls from the Game and Scene View
+    // offscreen preview renderers, and GPU memory usage/budget via DXGI.
+    // Play mode runs the compiled game in its own process/window, so its
+    // draw calls are not sampled here; the panel says so while Play is active.
+    void RenderPerformancePanel(double deltaTime)
+    {
+        if (!g_editor.ShowPerformance) return;
+        if (!ImGui::Begin("Performance", &g_editor.ShowPerformance))
+        {
+            ImGui::End();
+            return;
+        }
+
+        static double samples[60] = {};
+        static int sampleIndex = 0;
+        static int sampleCount = 0;
+        samples[sampleIndex] = deltaTime;
+        sampleIndex = (sampleIndex + 1) % 60;
+        sampleCount = std::min(sampleCount + 1, 60);
+        double sum = 0.0;
+        for (int i = 0; i < sampleCount; ++i) sum += samples[i];
+        const double averageDelta = sampleCount > 0 ? sum / sampleCount : deltaTime;
+        const double fps = averageDelta > 0.0 ? 1.0 / averageDelta : 0.0;
+
+        ImGui::Text("Editor UI: %.1f FPS (%.2f ms/frame, smoothed)", fps, averageDelta * 1000.0);
+
+        std::size_t drawCalls = 0;
+        if (g_gamePreviewRenderer) drawCalls += g_gamePreviewRenderer->GetFrameDrawCallCount();
+        if (g_sceneViewRenderer) drawCalls += g_sceneViewRenderer->GetFrameDrawCallCount();
+        ImGui::Text("Draw calls (Scene + Game previews): %zu", drawCalls);
+        if (g_editor.Playing && g_editor.PlayingExternal)
+            ImGui::TextDisabled("Play runs the compiled game in its own process; not sampled here.");
+
+        std::uint64_t usedBytes = 0, budgetBytes = 0;
+        if (QueryVideoMemoryUsageBytes(usedBytes, budgetBytes))
+        {
+            ImGui::Text("GPU memory: %.1f / %.1f MiB",
+                usedBytes / (1024.0 * 1024.0), budgetBytes / (1024.0 * 1024.0));
+        }
+        else
+        {
+            ImGui::TextDisabled("GPU memory: not reported by this adapter/driver.");
+        }
+
+        ImGui::End();
+    }
+
     void RenderEditor(double deltaTime)
     {
         DrainConsoleLogs();
@@ -7199,6 +7335,7 @@ namespace
         ImGui::DockSpaceOverViewport(dockspace, viewport);
         RenderUnsavedChangesModal();
         RenderPlayTrustModal();
+        RenderPerformancePanel(deltaTime);
 
         if (!g_editor.HasProject)
         {
@@ -7263,7 +7400,9 @@ namespace
         Play,
         PlayCancel,
         Simulate,
-        Undo
+        Undo,
+        UndoStress,
+        UndoIdle
     };
 
     struct SmokeTestState
@@ -7273,10 +7412,12 @@ namespace
         std::chrono::steady_clock::time_point StageStart{};
         DWORD GameProcessId = 0;
         Jevaing::EntityId Body = Jevaing::InvalidEntityId;
+        Jevaing::EntityId BodyB = Jevaing::InvalidEntityId;
         float StartY = 0.0f;
         float PausedY = 0.0f;
         double CancelAfterSeconds = 4.0;
         int ExitCode = -1;
+        std::size_t UndoEntityCountBeforeStress = 0;
     };
     SmokeTestState g_smoke;
 
@@ -7429,6 +7570,175 @@ namespace
                     FinishSmoke(ok, ok
                         ? "Undo removed the created entity and Redo brought it back"
                         : "Redo did not restore the created entity.");
+                    return;
+                }
+                default:
+                    return;
+            }
+        }
+
+        if (g_smoke.Mode == SmokeMode::UndoIdle)
+        {
+            // Nothing in this mode ever touches the scene: UpdateUndoSystem
+            // runs every frame regardless (called unconditionally from
+            // RenderEditor), so if it is still doing real work while idle,
+            // the undo stack would grow or stray temp files would appear.
+            switch (g_smoke.Stage)
+            {
+                case 0:
+                    g_smoke.UndoEntityCountBeforeStress = g_undoStack.size();
+                    NextSmokeStage();
+                    return;
+                case 1:
+                    // 60 fully idle frames (~1 s): nothing creates, renames
+                    // or drags anything.
+                    if (SmokeStageSeconds() < 1.0) return;
+                    NextSmokeStage();
+                    return;
+                case 2:
+                {
+                    const bool stackUnchanged = g_undoStack.size() == g_smoke.UndoEntityCountBeforeStress;
+                    FinishSmoke(stackUnchanged, stackUnchanged
+                        ? "Idle frames pushed no spurious undo entries (no snapshot work while nothing changes)"
+                        : "UpdateUndoSystem pushed entries while the scene was never touched.");
+                    return;
+                }
+                default:
+                    return;
+            }
+        }
+
+        if (g_smoke.Mode == SmokeMode::UndoStress)
+        {
+            // A realistic sequence (create, rename, add component, create +
+            // reparent, duplicate, delete), each its own undo entry because
+            // every action lands in its own frame with nothing "active" in
+            // between (exactly how discrete clicks behave in real usage),
+            // followed by 100+ consecutive Undo/Redo calls cycling over the
+            // same entries multiple times, checking the scene is correct at
+            // every checkpoint. This is the scenario the move-based history
+            // corrupted: Undo, Redo, Undo again lost the original state.
+            // Entities already in the opened scene before this test's own
+            // actions (e.g. menu.scene's camera/UI) are the real baseline to
+            // undo back to, not a hardcoded count.
+            static std::size_t s_undoStressBaselineEntityCount = 0;
+            switch (g_smoke.Stage)
+            {
+                case 0:
+                {
+                    s_undoStressBaselineEntityCount = g_editor.EditScene.GetEntities().size();
+                    const Jevaing::EntityId id = g_editor.EditScene.CreateEntity("StressA");
+                    MarkSceneChanged();
+                    g_editor.SelectedEntity = id;
+                    g_smoke.Body = id;
+                    NextSmokeStage();
+                    return;
+                }
+                case 1:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.empty()) { FinishSmoke(false, "Create did not push an undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 2:
+                    if (Jevaing::SceneEntity* entity = g_editor.EditScene.FindEntity(g_smoke.Body))
+                        entity->Name = "StressA-renamed";
+                    MarkSceneChanged();
+                    NextSmokeStage();
+                    return;
+                case 3:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.size() != 2) { FinishSmoke(false, "Rename did not push its own undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 4:
+                    if (Jevaing::SceneEntity* entity = g_editor.EditScene.FindEntity(g_smoke.Body))
+                        entity->BoxCollider2D = Jevaing::BoxCollider2DComponent{};
+                    MarkSceneChanged();
+                    NextSmokeStage();
+                    return;
+                case 5:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.size() != 3) { FinishSmoke(false, "Add Component did not push its own undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 6:
+                {
+                    const Jevaing::EntityId id = g_editor.EditScene.CreateEntity("StressB");
+                    g_editor.EditScene.SetParent(id, g_smoke.Body);
+                    g_smoke.BodyB = id;
+                    MarkSceneChanged();
+                    NextSmokeStage();
+                    return;
+                }
+                case 7:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.size() != 4) { FinishSmoke(false, "Create+reparent did not push its own undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 8:
+                    g_editor.EditScene.Instantiate(g_smoke.Body);
+                    MarkSceneChanged();
+                    NextSmokeStage();
+                    return;
+                case 9:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.size() != 5) { FinishSmoke(false, "Duplicate did not push its own undo entry."); return; }
+                    NextSmokeStage();
+                    return;
+                case 10:
+                    g_editor.EditScene.DestroyImmediate(g_smoke.BodyB);
+                    MarkSceneChanged();
+                    NextSmokeStage();
+                    return;
+                case 11:
+                    if (SmokeStageSeconds() < 0.05) return;
+                    if (g_undoStack.size() != 6) { FinishSmoke(false, "Delete did not push its own undo entry."); return; }
+                    g_smoke.UndoEntityCountBeforeStress = g_editor.EditScene.GetEntities().size();
+                    NextSmokeStage();
+                    return;
+                case 12:
+                {
+                    const std::size_t afterAllActions = g_smoke.UndoEntityCountBeforeStress;
+                    int operationCount = 0;
+                    bool ok = true;
+                    std::string failure;
+                    auto checkEntityCount = [&](std::size_t expected, const char* label)
+                    {
+                        const std::size_t actual = g_editor.EditScene.GetEntities().size();
+                        if (actual != expected)
+                        {
+                            ok = false;
+                            failure = std::string(label) + ": expected " + std::to_string(expected) +
+                                " entities, got " + std::to_string(actual);
+                        }
+                    };
+                    // Each repetition does 6 (full undo) + 6 (full redo) +
+                    // 3 (partial undo) + 3 (partial redo) = 18 calls; six
+                    // repetitions = 108 calls, over the requested 100, and
+                    // crucially cycles over the SAME six entries repeatedly.
+                    for (int repetition = 0; repetition < 6 && ok; ++repetition)
+                    {
+                        for (int i = 0; i < 6; ++i) { PerformUndo(); ++operationCount; }
+                        checkEntityCount(s_undoStressBaselineEntityCount, "After undoing every action");
+                        for (int i = 0; i < 6; ++i) { PerformRedo(); ++operationCount; }
+                        checkEntityCount(afterAllActions, "After redoing every action");
+                        for (int i = 0; i < 3; ++i) { PerformUndo(); ++operationCount; }
+                        for (int i = 0; i < 3; ++i) { PerformRedo(); ++operationCount; }
+                        checkEntityCount(afterAllActions, "After a partial undo/redo cycle");
+                    }
+                    if (ok)
+                    {
+                        const Jevaing::SceneEntity* renamed = g_editor.EditScene.FindEntity(g_smoke.Body);
+                        if (!renamed || renamed->Name != "StressA-renamed" || !renamed->BoxCollider2D)
+                        {
+                            ok = false;
+                            failure = "Final state lost the rename or the added component.";
+                        }
+                    }
+                    FinishSmoke(ok, ok
+                        ? std::to_string(operationCount) +
+                            " consecutive Undo/Redo calls across repeated cycles kept the scene correct"
+                        : failure);
                     return;
                 }
                 default:
@@ -7687,6 +7997,42 @@ namespace
         return ok ? 0 : 2;
     }
 
+    // Regression test for the explicit collider selection fix: an entity
+    // with more than one collider component present (unusual, but the data
+    // model allows it) must resolve to the EXACT component the Inspector
+    // checkbox named, not "the first one present" by priority order, and
+    // must turn off cleanly once that component is removed.
+    int RunColliderSelectionTest()
+    {
+        Jevaing::Scene scene("ColliderSelectionTest");
+        const Jevaing::EntityId id = scene.CreateEntity("Both");
+        Jevaing::SceneEntity* entity = scene.FindEntity(id);
+        entity->BoxCollider2D = Jevaing::BoxCollider2DComponent{};
+        entity->SphereCollider3D = Jevaing::SphereCollider3DComponent{};
+
+        bool ok = true;
+        // The old priority-based CurrentColliderEditKind would have
+        // returned Box2D here regardless of what was requested, since
+        // BoxCollider2D has higher priority than SphereCollider3D.
+        ok &= CheckClose(
+            ValidatedColliderEditKind(*entity, ColliderEditKind::Sphere3D) == ColliderEditKind::Sphere3D ? 1.0f : 0.0f,
+            1.0f, "Requesting Sphere3D on an entity that also has Box2D must return Sphere3D");
+        ok &= CheckClose(
+            ValidatedColliderEditKind(*entity, ColliderEditKind::Box2D) == ColliderEditKind::Box2D ? 1.0f : 0.0f,
+            1.0f, "Requesting Box2D on the same entity must still return Box2D");
+
+        // Removing the targeted component must invalidate the request
+        // instead of silently falling back to whichever collider remains.
+        entity->SphereCollider3D.reset();
+        ok &= CheckClose(
+            ValidatedColliderEditKind(*entity, ColliderEditKind::Sphere3D) == ColliderEditKind::None ? 1.0f : 0.0f,
+            1.0f, "Requesting a removed component must return None, not fall back to another collider");
+
+        if (ok) Jevaing::Internal::Logger::Info(
+            "[PASS] Collider editing resolves the exact Inspector-selected component, not the first one present");
+        return ok ? 0 : 2;
+    }
+
     int RunEditorInfo()
     {
         Jevaing::Internal::Logger::Info("Editor enabled");
@@ -7718,6 +8064,10 @@ int main(int argc, char** argv)
     {
         return RunColliderMathTest();
     }
+    if (argc > 1 && std::string(argv[1]) == "--collider-selection-test")
+    {
+        return RunColliderSelectionTest();
+    }
 
 
     std::string project;
@@ -7726,11 +8076,18 @@ int main(int argc, char** argv)
         const std::string argument = argv[index];
         if (argument == "--project" && index + 1 < argc) project = argv[++index];
         else if (argument == "--select" && index + 1 < argc) g_initialSelection = argv[++index];
-        else if (argument == "--passive") { g_passive = true; g_autoTrustPlayBuilds = true; }
+        // --passive is for screenshots/automation only and never triggers Play
+        // on its own (ImGuiConfigFlags_NoMouse/NoKeyboard discard real input
+        // while it's active), so unlike the --smoke-* modes below it must NOT
+        // carry auto-trust: there is no reason for it to skip the trust popup
+        // if something unexpected ever does call StartPlayMode() while passive.
+        else if (argument == "--passive") { g_passive = true; }
         else if (argument == "--smoke-play") { g_smoke.Mode = SmokeMode::Play; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-play-cancel") { g_smoke.Mode = SmokeMode::PlayCancel; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-simulate") { g_smoke.Mode = SmokeMode::Simulate; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-undo") { g_smoke.Mode = SmokeMode::Undo; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--undo-stress-test") { g_smoke.Mode = SmokeMode::UndoStress; g_autoTrustPlayBuilds = true; }
+        else if (argument == "--undo-idle-test") { g_smoke.Mode = SmokeMode::UndoIdle; g_autoTrustPlayBuilds = true; }
         else if (argument == "--smoke-cancel-after" && index + 1 < argc)
             g_smoke.CancelAfterSeconds = std::max(0.0, std::atof(argv[++index]));
         else

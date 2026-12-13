@@ -100,6 +100,65 @@ namespace Jevaing
     }
 
     // ---------------------------------------------------------------------
+    // Script property reflection (0.0.15)
+    // ---------------------------------------------------------------------
+    namespace
+    {
+        struct FieldRegistration
+        {
+            std::string NormalizedFile;
+            ScriptFieldDescriptor Descriptor;
+        };
+
+        std::vector<FieldRegistration>& FieldRegistrations()
+        {
+            static std::vector<FieldRegistration> registrations;
+            return registrations;
+        }
+    }
+
+    void RegisterBehaviourFieldDescriptor(const std::string& sourceFile, ScriptFieldDescriptor descriptor)
+    {
+        if (sourceFile.empty()) return;
+        FieldRegistration registration;
+        registration.NormalizedFile = NormalizePath(sourceFile);
+        registration.Descriptor = std::move(descriptor);
+        FieldRegistrations().push_back(std::move(registration));
+    }
+
+    std::vector<ScriptFieldDescriptor> FindBehaviourFields(const std::string& scriptPath)
+    {
+        const std::string wanted = NormalizePath(scriptPath);
+        std::vector<ScriptFieldDescriptor> result;
+        for (const FieldRegistration& registration : FieldRegistrations())
+            if (EndsWithPath(registration.NormalizedFile, wanted))
+                result.push_back(registration.Descriptor);
+        return result;
+    }
+
+    namespace
+    {
+        // Applies the entity's saved field overrides for this script path to
+        // a freshly constructed Behaviour instance, before Awake() runs.
+        void ApplyScriptFieldOverrides(Behaviour& instance, const SceneEntity& entity, const std::string& scriptPath)
+        {
+            if (entity.ScriptFieldValues.empty()) return;
+            const std::vector<ScriptFieldDescriptor> descriptors = FindBehaviourFields(scriptPath);
+            if (descriptors.empty()) return;
+            for (const ScriptFieldValue& value : entity.ScriptFieldValues)
+            {
+                if (value.ScriptPath != scriptPath) continue;
+                for (const ScriptFieldDescriptor& descriptor : descriptors)
+                {
+                    if (descriptor.Name != value.FieldName) continue;
+                    if (descriptor.SetFromString) descriptor.SetFromString(instance, value.Value);
+                    break;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // BehaviourRuntime
     // ---------------------------------------------------------------------
     BehaviourRuntime::~BehaviourRuntime()
@@ -172,7 +231,11 @@ namespace Jevaing
                 continue;
             }
             for (BehaviourFactory factory : factories)
-                Attach(scene, entityId, factory(), script);
+            {
+                std::unique_ptr<Behaviour> instance = factory();
+                ApplyScriptFieldOverrides(*instance, *entity, script);
+                Attach(scene, entityId, std::move(instance), script);
+            }
         }
 
         // Script detached in the editor or by code.

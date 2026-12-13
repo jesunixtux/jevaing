@@ -50,3 +50,5 @@ private:
 };
 
 JEVAING_BEHAVIOUR(PlayerController)
+JEVAING_FIELD(PlayerController, Speed)
+JEVAING_FIELD(PlayerController, InvulnerableSeconds)

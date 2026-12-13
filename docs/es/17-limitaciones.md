@@ -6,7 +6,13 @@ producción equivalente.
 
 ## Scripts
 
-- Sin campos de Behaviour serializados o editables en Inspector.
+- `JEVAING_FIELD` expone un campo `float`/`int`/`bool` de un Behaviour para
+  serialización por objeto (guardado en el `.scene`, aplicado antes de
+  `Awake()`), pero todavía no hay UI de Inspector para editarlo: el
+  proceso del editor nunca tiene compilados los scripts propios del
+  proyecto, así que no puede leer su reflexión sin ejecutar código del
+  proyecto fuera de Play/Build. Por ahora se edita a mano (líneas
+  `scriptfield=` en el archivo `.scene`).
 - Sin corutinas, `DontDestroyOnLoad` ni recarga de código en caliente.
 - Cambiar C++ requiere recompilar; Play automatiza la compilación.
 
@@ -41,12 +47,13 @@ producción equivalente.
 
 ## Editor y plataformas
 
-- Sin Deshacer/Rehacer, ventana de animación o configuración avanzada de importación.
+- Sin ventana de animación o configuración avanzada de importación. Deshacer/Rehacer
+  cubre los cambios de escena (ver [02-editor.md](02-editor.md#deshacer-y-rehacer));
+  no cubre Play/Simulate (Stop ya restaura la Edit Scene).
 - Los prefabs se crean con código o archivos de texto, sin modo visual de edición.
 - Los paneles Game y Scene también usan el pipeline real de DirectX 11 en
-  modo Edit/Simulate; el modo Ortho de Scene View sigue cayendo a la
-  previsualización antigua basada en ImDrawList, porque todavía no hay una
-  cámara ortográfica real.
+  modo Edit/Simulate, incluido el modo Ortho de Scene View (cámara
+  ortográfica real, no una aproximación).
 - macOS/Linux solo tienen el núcleo sin gráficos; Xbox es experimental.
 
 El [roadmap](../../ROADMAP.md) recoge prioridades; el

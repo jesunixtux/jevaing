@@ -83,10 +83,26 @@ namespace
         }
     };
 
+    // Exercises JEVAING_FIELD: default values must survive when no override
+    // is saved, and saved overrides must be applied before Awake runs.
+    class FieldProbe final : public Behaviour
+    {
+    public:
+        float Speed = 5.0f;
+        int Lives = 3;
+        bool Flying = false;
+        float SpeedAtAwake = 0.0f;
+        void Awake() override { SpeedAtAwake = Speed; }
+    };
+
     JEVAING_BEHAVIOUR_AT(AxisProbe, "Tests/AxisProbe.cpp")
     JEVAING_BEHAVIOUR_AT(LifecycleProbe, "Tests/LifecycleProbe.cpp")
     JEVAING_BEHAVIOUR_AT(RepeatProbe, "Tests/RepeatProbe.cpp")
     JEVAING_BEHAVIOUR_AT(TriggerProbe, "Tests/TriggerProbe.cpp")
+    JEVAING_BEHAVIOUR_AT(FieldProbe, "Tests/FieldProbe.cpp")
+    JEVAING_FIELD_AT(FieldProbe, Speed, "Tests/FieldProbe.cpp")
+    JEVAING_FIELD_AT(FieldProbe, Lives, "Tests/FieldProbe.cpp")
+    JEVAING_FIELD_AT(FieldProbe, Flying, "Tests/FieldProbe.cpp")
 
     bool Near(float a, float b, float tolerance = 0.001f)
     {
@@ -231,6 +247,48 @@ namespace Jevaing::Internal
                 for (int step = 0; step < 120; ++step) physics.Update(1.0 / 60.0);
                 if (Counters.TriggerEnter < 1) return fail("OnTriggerEnter2D was not called.");
             }
+        }
+
+        // --- Script properties (JEVAING_FIELD) --------------------------------
+        {
+            // No override saved: constructor defaults must be used untouched.
+            Scene defaults("field-defaults");
+            SceneEntity* plain = defaults.FindEntity(defaults.CreateEntity("Plain"));
+            plain->Scripts.push_back("Tests/FieldProbe.cpp");
+            GameObject plainObject(&defaults, plain->Id);
+            FieldProbe* plainProbe = plainObject.GetBehaviour<FieldProbe>();
+            if (!plainProbe || !Near(plainProbe->Speed, 5.0f) || plainProbe->Lives != 3 || plainProbe->Flying)
+                return fail("A script with no saved field overrides did not keep its C++ defaults.");
+
+            // Overrides saved on the entity must apply before Awake runs, and
+            // a field with no saved override must keep its C++ default.
+            Scene overridden("field-overrides");
+            SceneEntity* tuned = overridden.FindEntity(overridden.CreateEntity("Tuned"));
+            tuned->Scripts.push_back("Tests/FieldProbe.cpp");
+            tuned->ScriptFieldValues.push_back({ "Tests/FieldProbe.cpp", "Speed", "9.5" });
+            tuned->ScriptFieldValues.push_back({ "Tests/FieldProbe.cpp", "Flying", "true" });
+            GameObject tunedObject(&overridden, tuned->Id);
+            FieldProbe* tunedProbe = tunedObject.GetBehaviour<FieldProbe>();
+            if (!tunedProbe || !Near(tunedProbe->Speed, 9.5f) || !Near(tunedProbe->SpeedAtAwake, 9.5f) ||
+                tunedProbe->Lives != 3 || !tunedProbe->Flying)
+                return fail("Saved script field overrides were not applied before Awake, or a field "
+                    "without an override lost its default.");
+
+            // Overrides round-trip through the .scene file text format.
+            const fs::path fieldSceneFile = TempFile("fields.scene");
+            if (!overridden.Save(fieldSceneFile.string(), error)) return false;
+            Scene reloadedFields;
+            const bool fieldsRead = reloadedFields.Load(fieldSceneFile.string(), "", error);
+            fs::remove(fieldSceneFile, ignored);
+            fs::remove(fieldSceneFile.string() + ".bak", ignored);
+            if (!fieldsRead) return false;
+            const SceneEntity& reloadedEntity = reloadedFields.GetEntities().front();
+            if (reloadedEntity.ScriptFieldValues.size() != 2)
+                return fail("Script field overrides did not survive a save/load round-trip.");
+            GameObject reloadedObject(&reloadedFields, reloadedEntity.Id);
+            FieldProbe* reloadedProbe = reloadedObject.GetBehaviour<FieldProbe>();
+            if (!reloadedProbe || !Near(reloadedProbe->Speed, 9.5f) || !reloadedProbe->Flying)
+                return fail("Reloaded script field overrides were not re-applied to a fresh Behaviour instance.");
         }
 
         // --- Serialization of the new fields ----------------------------------

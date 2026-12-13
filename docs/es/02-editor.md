@@ -117,10 +117,9 @@ interfaz se ven igual que en Play. Game llama exactamente al mismo
 escena. Scene View, en cambio, usa la cámara libre del editor (yaw/pitch/
 zoom) mediante una cámara explícita (`Scene::Render(..., cameraOverride)`);
 sus gizmos, wireframes de colliders y cuadrícula se calculan con esa misma
-matriz de cámara, así que coinciden con la imagen real píxel a píxel. La
-única salvedad: el modo Ortho de Scene View sigue usando la previsualización
-antigua basada en ImDrawList, porque el motor todavía no tiene una cámara
-ortográfica real; cae a ese modo automáticamente.
+matriz de cámara, así que coinciden con la imagen real píxel a píxel. El modo
+Ortho de Scene View también usa una cámara ortográfica real, no una
+aproximación.
 
 ## Project Settings
 
@@ -160,8 +159,5 @@ Elige las escenas incluidas en la build y la escena inicial, y pulsa
 
 ## Límites actuales del editor
 
-- Las vistas Scene y Game en modo edición son previsualizaciones del editor; el
-  renderizador DirectX real es el que ves en Play.
-- Todavía no hay Deshacer/Rehacer. Guarda a menudo (Ctrl+S).
 - Los prefabs se crean desde código (`Scene::SavePrefab`) o a mano; todavía no se
   pueden crear arrastrando en el editor. Ver [11-escenas-prefabs-guardado.md](11-escenas-prefabs-guardado.md).

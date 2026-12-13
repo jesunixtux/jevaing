@@ -53,6 +53,10 @@ Inspector marks each attached script: missing file, no `RegisterScript` call, or
 
 ## Known limitations
 
-- Scene and Game previews are drawn with ImGui; only Play shows the real DirectX 11 renderer (embedded game window).
-- Prefabs, Undo/Redo, autosave and full project settings are pending.
+- Scene and Game previews render with the real DirectX 11 pipeline in Edit and
+  Simulate mode too (one offscreen render target per panel), not just Play,
+  including Scene View's Orthographic toggle (a real orthographic camera).
+- Undo/Redo covers scene edits (Ctrl+Z/Ctrl+Y); Play/Simulate are not covered
+  by it (Stop already restores the Edit Scene). Prefabs, autosave and full
+  project settings are pending.
 - Renaming a file does not update references in scenes other than the open one.

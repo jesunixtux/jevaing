@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +16,18 @@ namespace Jevaing
 {
     class BehaviourRuntime;
 
+    // A serialized value for a Behaviour's reflected field (see
+    // JEVAING_FIELD in Behaviour.h), saved with the scene and applied to
+    // the Behaviour instance right after construction, before Awake. Lets
+    // the Inspector edit script fields (Unity's public-field-in-Inspector
+    // workflow) without a live script instance to read/write in Edit mode.
+    struct ScriptFieldValue
+    {
+        std::string ScriptPath;
+        std::string FieldName;
+        std::string Value;
+    };
+
     struct SceneEntity
     {
         EntityId Id = InvalidEntityId;
@@ -28,6 +41,7 @@ namespace Jevaing
         TransformComponent Transform;
         std::optional<CameraComponent> Camera;
         std::vector<std::string> Scripts;
+        std::vector<ScriptFieldValue> ScriptFieldValues;
         std::optional<MeshRendererComponent> MeshRenderer;
         std::optional<SpriteRenderer2DComponent> SpriteRenderer2D;
         std::optional<CanvasComponent> Canvas;
@@ -87,6 +101,13 @@ namespace Jevaing
 
         bool Load(const std::string& path, const std::string& assetRoot, std::string& error);
         bool Save(const std::string& path, std::string& error) const;
+
+        // In-memory variants of the same .scene text format, with no disk
+        // I/O at all: used by the editor's Undo/Redo history, which needs a
+        // full scene snapshot without touching the filesystem every time.
+        std::string SaveToString() const;
+        static bool LoadFromString(const std::string& content,
+            const std::string& assetRoot, Scene& scene, std::string& error);
 
         static bool LoadFromFile(
             const std::string& path,
@@ -171,6 +192,9 @@ namespace Jevaing
         const SceneEntity* FindPrimaryCamera2D() const;
 
     private:
+        std::string SerializeToText() const;
+        static bool LoadFromStream(std::istream& input, const std::string& label,
+            const std::string& assetRoot, Scene& scene, std::string& error);
         static bool LoadFromFileSingle(const std::string& path,
             const std::string& assetRoot, Scene& scene, std::string& error);
         EntityId AllocateEntityId();

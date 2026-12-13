@@ -843,6 +843,7 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         m_frame2DVertices.clear();
         m_2DDrawBatches.clear();
         m_3DDrawBatches.clear();
+        m_frameDrawCallCount = 0;
 
         if (!m_context || !m_renderTargetView)
         {
@@ -1035,6 +1036,7 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         m_context->PSSetShaderResources(0, 1, &nullTexture);
         m_context->UpdateSubresource(m_constantBuffer, 0, nullptr, &constants, 0, 0);
         m_context->Draw(12, 0);
+        ++m_frameDrawCallCount;
     }
 
     ID3D11ShaderResourceView* D3D11Renderer::GetOrCreateTextureView(
@@ -1704,22 +1706,46 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         const float blendFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         m_context->OMSetBlendState(m_alphaBlendState, blendFactor, 0xffffffff);
 
-        for (const D3D112DDrawBatch& batch : m_2DDrawBatches)
+        // 2D batches are pushed in append order, so consecutive batches are
+        // always vertex-contiguous in m_frame2DVertices. Every 2D draw uses
+        // the same constants except TextureState (derived purely from
+        // whether/which texture it has), so a run of consecutive batches
+        // sharing the same texture (or all untextured) can be issued as one
+        // Draw spanning their combined vertex range instead of one Draw
+        // each — real batching, not just counting: cuts draw calls from
+        // "one per sprite/glyph" down to "one per texture change".
+        std::size_t index = 0;
+        while (index < m_2DDrawBatches.size())
         {
-            ID3D11ShaderResourceView* textureView = GetOrCreateTextureView(batch.Texture);
+            const D3D112DDrawBatch& first = m_2DDrawBatches[index];
+            const std::size_t runStart = first.StartVertex;
+            std::size_t runCount = first.VertexCount;
+            std::size_t next = index + 1;
+            while (next < m_2DDrawBatches.size())
+            {
+                const D3D112DDrawBatch& candidate = m_2DDrawBatches[next];
+                if (candidate.Texture.get() != first.Texture.get()) break;
+                if (candidate.StartVertex != runStart + runCount) break;
+                runCount += candidate.VertexCount;
+                ++next;
+            }
+
+            ID3D11ShaderResourceView* textureView = GetOrCreateTextureView(first.Texture);
             m_context->PSSetShaderResources(0, 1, &textureView);
             m_context->UpdateSubresource(
                 m_constantBuffer,
                 0,
                 nullptr,
-                &batch.Constants,
+                &first.Constants,
                 0,
                 0
             );
             m_context->Draw(
-                static_cast<UINT>(batch.VertexCount),
-                static_cast<UINT>(batch.StartVertex)
+                static_cast<UINT>(runCount),
+                static_cast<UINT>(runStart)
             );
+            ++m_frameDrawCallCount;
+            index = next;
         }
 
         ID3D11ShaderResourceView* nullTexture = nullptr;
@@ -1783,6 +1809,7 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
                 0,
                 0
             );
+            ++m_frameDrawCallCount;
         }
 
         ID3D11ShaderResourceView* nullTexture = nullptr;

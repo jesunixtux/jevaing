@@ -130,6 +130,7 @@ namespace Jevaing::Internal
         const char* GetName() const override;
         RendererBackend GetBackend() const override;
         std::size_t GetDebugMeshResourceCreateCount() const override;
+        std::size_t GetFrameDrawCallCount() const override { return m_frameDrawCallCount; }
 
     private:
         bool Create2DPipeline();
@@ -170,6 +171,7 @@ namespace Jevaing::Internal
         std::unordered_map<std::size_t, std::shared_ptr<D3D11MeshResource>> m_meshResources;
         std::unordered_map<std::string, ID3D11ShaderResourceView*> m_textureViews;
         std::size_t m_debugMeshResourceCreateCount = 0;
+        std::size_t m_frameDrawCallCount = 0;
         std::size_t m_vertexCapacity = 0;
         std::uint64_t m_frameIndex = 0;
         PerspectiveCamera m_camera;

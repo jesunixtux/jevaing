@@ -311,8 +311,9 @@ Until step 4 is confirmed by the user, Xbox remains **PENDING HARDWARE VALIDATIO
 
 - Game and Scene views now render with the real DirectX 11 pipeline (offscreen render targets) in Edit/Simulate mode too, not just Play; Scene View's free camera, gizmos and collider wireframes align with the real image since they share the same camera matrix. The Scene View orthographic toggle still falls back to the older preview renderer (no real orthographic camera yet).
 - Transform and orientation gizmos are available; local/global coordinates, multi-selection and vertex snapping remain pending.
-- Behaviour scripts have no serialized/Inspector-editable fields; prefabs are created from code or by hand, with no visual prefab editing mode; no animation editor or full material editor.
-- No Undo/Redo and no hot reload: changing a script requires Play to recompile.
+- `JEVAING_FIELD` serializes a Behaviour's `float`/`int`/`bool` fields per object, but there is no Inspector UI to edit them yet (edit saved values by hand in the `.scene` file for now); prefabs are created from code or by hand, with no visual prefab editing mode; no animation editor or full material editor.
+- No hot reload: changing a script requires Play to recompile. Undo/Redo
+  (Ctrl+Z/Ctrl+Y) covers scene edits in the Edit Scene only.
 - Xbox Dev Mode/UWP packaging is environment-gated and not hardware-verified.
 - Xbox GDK targets are detection/preparation only.
 - Dynamic physics bodies under parent entities remain rejected.

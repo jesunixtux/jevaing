@@ -206,7 +206,7 @@ Trabajo actual de rendering:
 - carga de texturas y tests orientados a materiales.
 - smoke tests visuales para triangulos, sprites texturizados, cubos, iluminacion, modelos y mezcla 2D/3D.
 
-La preview del editor actualmente dibuja representaciones simplificadas con ImGui. Sirve para editar y encuadrar camaras, pero aun no es un renderer runtime offscreen final embebido dentro del editor.
+Los paneles Scene y Game del editor se dibujan con el pipeline real de DirectX 11 mediante sus propios render targets fuera de pantalla, tanto en modo Edit/Simulate como en Play; la única excepción es el modo Ortho de Scene View, que sigue usando la previsualización antigua basada en ImGui, porque todavía no hay una cámara ortográfica real.
 
 ## 10. Fisica
 
@@ -385,8 +385,11 @@ Editor/build/plataforma:
 ## 17. Limitaciones Conocidas
 
 - El editor sigue siendo MVP y no un editor de produccion.
-- `Scene` y `Game` son previews simplificadas, no render targets runtime finales embebidos.
-- La edicion con mouse actualmente soporta arrastre basico X/Y, no un gizmo completo de transform.
+- `Scene` y `Game` ya se renderizan con el pipeline real de DirectX 11 (ver
+  sección 9), incluido el modo Ortho de Scene View (cámara ortográfica real).
+- Scene View tiene un gizmo completo de mover/rotar/escalar y manejadores
+  visuales de edición de colliders (caja/círculo/esfera/cápsula), no solo
+  arrastre básico X/Y.
 - El panel `Project` crea archivos de codigo, pero no incluye editor de codigo integrado.
 - Xbox Dev Mode/UWP no esta verificado en hardware.
 - Los targets GDK requieren tooling Microsoft autorizado y no son targets completos de shipping.

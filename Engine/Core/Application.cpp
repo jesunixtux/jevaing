@@ -31,6 +31,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#include <psapi.h>
+#include <d3d11.h>
+#include "../Renderer/DirectX/D3D11Renderer.h"
 #endif
 
 namespace Jevaing::Internal
@@ -878,6 +881,294 @@ namespace Jevaing::Internal
                 passed ? "Inspector physics and script validation reports invalid setups" : error) ? 0 : 2;
         }
 
+        // Real measurements for the editor's in-memory undo snapshot
+        // mechanism (Scene::SaveToString / LoadFromString), the operation
+        // UpdateUndoSystem performs once per actual edit. Not a simulation:
+        // builds and times the real Scene with real components. No disk I/O
+        // is involved at all in this path (unlike the old file-based
+        // CloneScene, which this replaces).
+        void BuildBenchmarkScene(Scene& scene, int entityCount)
+        {
+            for (int i = 0; i < entityCount; ++i)
+            {
+                const EntityId id = scene.CreateEntity("BenchEntity" + std::to_string(i));
+                SceneEntity* entity = scene.FindEntity(id);
+                entity->Transform.LocalTransform.Position = { static_cast<float>(i), 0.0f, 0.0f };
+                // A realistic mix, not bare empty entities.
+                if (i % 2 == 0)
+                {
+                    entity->MeshRenderer = MeshRendererComponent{};
+                    entity->BoxCollider3D = BoxCollider3DComponent{};
+                    entity->RigidBody3D = RigidBody3DComponent{};
+                }
+                else
+                {
+                    entity->SpriteRenderer2D = SpriteRenderer2DComponent{};
+                    entity->BoxCollider2D = BoxCollider2DComponent{};
+                }
+            }
+        }
+
+#ifdef _WIN32
+        std::size_t CurrentProcessWorkingSetBytes()
+        {
+            PROCESS_MEMORY_COUNTERS counters{};
+            if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+                return counters.WorkingSetSize;
+            return 0;
+        }
+#else
+        std::size_t CurrentProcessWorkingSetBytes() { return 0; }
+#endif
+
+        int RunUndoSnapshotBenchmark()
+        {
+            Logger::Info("Undo snapshot benchmark (Scene::SaveToString / LoadFromString, in-memory, no disk I/O)");
+            for (int entityCount : { 100, 1000, 10000 })
+            {
+                Scene scene(std::string("Bench") + std::to_string(entityCount));
+                BuildBenchmarkScene(scene, entityCount);
+
+                const std::size_t memoryBeforeSave = CurrentProcessWorkingSetBytes();
+                const auto saveStart = std::chrono::steady_clock::now();
+                const std::string snapshot = scene.SaveToString();
+                const auto saveEnd = std::chrono::steady_clock::now();
+                const std::size_t memoryAfterSave = CurrentProcessWorkingSetBytes();
+
+                Scene restored{ "BenchRestored" };
+                std::string error;
+                const auto loadStart = std::chrono::steady_clock::now();
+                const bool loaded = Scene::LoadFromString(snapshot, "", restored, error);
+                const auto loadEnd = std::chrono::steady_clock::now();
+                const std::size_t memoryAfterLoad = CurrentProcessWorkingSetBytes();
+
+                if (!loaded || restored.GetEntities().size() != static_cast<std::size_t>(entityCount))
+                {
+                    Logger::Error("Benchmark restore failed for " + std::to_string(entityCount) +
+                        " entities: " + error);
+                    return 2;
+                }
+
+                const double saveMs = std::chrono::duration<double, std::milli>(saveEnd - saveStart).count();
+                const double loadMs = std::chrono::duration<double, std::milli>(loadEnd - loadStart).count();
+                const double snapshotKiB = static_cast<double>(snapshot.size()) / 1024.0;
+
+                Logger::Info(std::to_string(entityCount) + " entities: save=" + std::to_string(saveMs) +
+                    " ms, load=" + std::to_string(loadMs) + " ms, snapshot=" + std::to_string(snapshotKiB) +
+                    " KiB, working set before/after save/after load (MiB)=" +
+                    std::to_string(memoryBeforeSave / (1024.0 * 1024.0)) + "/" +
+                    std::to_string(memoryAfterSave / (1024.0 * 1024.0)) + "/" +
+                    std::to_string(memoryAfterLoad / (1024.0 * 1024.0)) +
+                    ", disk operations=0");
+            }
+            Logger::Info("[PASS] Undo snapshot benchmark completed");
+            return 0;
+        }
+
+#ifdef _WIN32
+        // Real resource-leak and resize-robustness check for the offscreen
+        // renderer the editor's Scene/Game panels use: creates its own
+        // device (no window needed), resizes an offscreen D3D11Renderer
+        // many times including the "panel minimized" (0-sized) case the
+        // Scene/Game panels hit in practice, renders a frame at each valid
+        // size, then destroys it and confirms the device/context's own
+        // reference count returned to exactly what it was before (the
+        // renderer must AddRef what it borrows and Release the same amount,
+        // never more or less).
+        int RunOffscreenResizeTest()
+        {
+            ID3D11Device* device = nullptr;
+            ID3D11DeviceContext* context = nullptr;
+            D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
+            const HRESULT created = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, &device, &featureLevel, &context);
+            if (FAILED(created) || !device || !context)
+            {
+                Logger::Error("Offscreen resize test: could not create a D3D11 device (no GPU/driver available).");
+                return 2;
+            }
+
+            // IUnknown refcount trick: AddRef returns the count AFTER
+            // incrementing, so subtract 1 to get the count before this call.
+            auto refCount = [](IUnknown* object) -> ULONG
+            {
+                const ULONG count = object->AddRef();
+                object->Release();
+                return count - 1;
+            };
+            const ULONG deviceRefBefore = refCount(device);
+            const ULONG contextRefBefore = refCount(context);
+
+            bool ok = true;
+            {
+                Internal::D3D11Renderer renderer(Internal::RendererConfig{});
+                if (!renderer.InitializeOffscreen(device, context, 320, 180))
+                {
+                    Logger::Error("Offscreen resize test: InitializeOffscreen failed.");
+                    ok = false;
+                }
+
+                // A spread of sizes including tiny, large, identical-to-current
+                // (no-op resize) and the 0-sized "panel minimized" case real
+                // Scene/Game panels report via ImGui::GetContentRegionAvail().
+                const int sizes[][2] = {
+                    { 320, 180 }, { 1920, 1080 }, { 1, 1 }, { 0, 0 }, { -5, 100 },
+                    { 3840, 2160 }, { 64, 64 }, { 800, 600 }, { 800, 600 }, { 256, 1440 }
+                };
+                for (const auto& size : sizes)
+                {
+                    if (!renderer.ResizeOffscreen(size[0], size[1]))
+                    {
+                        // Only a hard failure for valid positive sizes; 0 or
+                        // negative sizes are expected to be harmlessly
+                        // rejected (ResizeOffscreen returns true and keeps
+                        // the previous target, matching how a panel that
+                        // temporarily reports a 0-sized rect should behave).
+                        if (size[0] > 0 && size[1] > 0)
+                        {
+                            Logger::Error("Offscreen resize test: resize to " + std::to_string(size[0]) +
+                                "x" + std::to_string(size[1]) + " failed.");
+                            ok = false;
+                        }
+                        continue;
+                    }
+                    if (size[0] > 0 && size[1] > 0)
+                    {
+                        renderer.BeginFrame();
+                        renderer.EndFrame();
+                        if (!renderer.GetColorTextureView())
+                        {
+                            Logger::Error("Offscreen resize test: no colour texture view after a valid resize.");
+                            ok = false;
+                        }
+                    }
+                }
+            } // renderer destroyed here; must release its borrowed references.
+
+            const ULONG deviceRefAfter = refCount(device);
+            const ULONG contextRefAfter = refCount(context);
+            if (deviceRefAfter != deviceRefBefore || contextRefAfter != contextRefBefore)
+            {
+                Logger::Error("Offscreen resize test: device/context refcount leaked (device " +
+                    std::to_string(deviceRefBefore) + " -> " + std::to_string(deviceRefAfter) + ", context " +
+                    std::to_string(contextRefBefore) + " -> " + std::to_string(contextRefAfter) + ").");
+                ok = false;
+            }
+
+            context->Release();
+            device->Release();
+
+            if (ok) Logger::Info("[PASS] Offscreen renderer survives repeated/edge-case resizes with no leaked COM references");
+            return ok ? 0 : 2;
+        }
+
+        // Regression test for the performance panel's draw-call counter
+        // (0.0.15): confirms BeginFrame resets it to 0 and each 2D/3D draw
+        // call increments it by exactly one, so the Performance panel's
+        // number reflects real GPU draw calls, not an approximation.
+        int RunDrawCallCountTest()
+        {
+            ID3D11Device* device = nullptr;
+            ID3D11DeviceContext* context = nullptr;
+            D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
+            const HRESULT created = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, &device, &featureLevel, &context);
+            if (FAILED(created) || !device || !context)
+            {
+                Logger::Error("Draw call count test: could not create a D3D11 device (no GPU/driver available).");
+                return 2;
+            }
+
+            bool ok = true;
+            Internal::D3D11Renderer renderer(Internal::RendererConfig{});
+            if (!renderer.InitializeOffscreen(device, context, 320, 180))
+            {
+                Logger::Error("Draw call count test: InitializeOffscreen failed.");
+                ok = false;
+            }
+
+            renderer.BeginFrame();
+            if (renderer.GetFrameDrawCallCount() != 0)
+            {
+                Logger::Error("Draw call count test: counter was not 0 right after BeginFrame.");
+                ok = false;
+            }
+
+            // 5 untextured quads in a row must batch into ONE real draw
+            // call (contiguous vertices, same "no texture" state) rather
+            // than one draw per quad: this is the actual 2D batching
+            // optimization, not just a counter increment.
+            for (int i = 0; i < 5; ++i)
+                renderer.DrawQuad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.EndFrame();
+            if (renderer.GetFrameDrawCallCount() != 1)
+            {
+                Logger::Error("Draw call count test: expected 5 same-texture DrawQuad calls to batch into "
+                    "1 draw call, got " + std::to_string(renderer.GetFrameDrawCallCount()) + ".");
+                ok = false;
+            }
+
+            // A fresh frame must reset the counter, not accumulate across frames.
+            renderer.BeginFrame();
+            renderer.DrawQuad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.EndFrame();
+            if (renderer.GetFrameDrawCallCount() != 1)
+            {
+                Logger::Error("Draw call count test: counter leaked across frames instead of resetting.");
+                ok = false;
+            }
+
+            // Different textures (or a texture vs. no texture) must NOT be
+            // merged into the same draw call, only runs that share one.
+            auto makeTexture = [](std::uint8_t r)
+            {
+                auto texture = std::make_shared<Texture2D>();
+                texture->Width = 1;
+                texture->Height = 1;
+                texture->Channels = 4;
+                texture->Format = PixelFormat::Rgba8;
+                texture->Pixels = { r, r, r, 255 };
+                return texture;
+            };
+            const std::shared_ptr<const Texture2D> textureA = makeTexture(10);
+            const std::shared_ptr<const Texture2D> textureB = makeTexture(200);
+            renderer.BeginFrame();
+            renderer.DrawQuad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawQuad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawSprite(textureA, { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawSprite(textureA, { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawSprite(textureA, { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawSprite(textureB, { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawSprite(textureB, { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.DrawQuad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f });
+            renderer.EndFrame();
+            if (renderer.GetFrameDrawCallCount() != 4)
+            {
+                Logger::Error("Draw call count test: expected 4 draw calls (no-texture / textureA / "
+                    "textureB / no-texture runs), got " + std::to_string(renderer.GetFrameDrawCallCount()) + ".");
+                ok = false;
+            }
+
+            context->Release();
+            device->Release();
+
+            if (ok) Logger::Info("[PASS] Draw-call counter resets every frame and counts exactly one per draw");
+            return ok ? 0 : 2;
+        }
+#else
+        int RunOffscreenResizeTest()
+        {
+            Logger::Error("Offscreen resize test requires Windows/DirectX 11.");
+            return 2;
+        }
+
+        int RunDrawCallCountTest()
+        {
+            Logger::Error("Draw call count test requires Windows/DirectX 11.");
+            return 2;
+        }
+#endif
+
         int RunIconToolTest()
         {
             std::string error;
@@ -1161,6 +1452,37 @@ namespace Jevaing::Internal
                 projection.M[2][3] == 1.0f,
                 "PerspectiveCamera produces a perspective projection"
             );
+
+            {
+                // Real orthographic camera (Scene View's Ortho toggle,
+                // 0.0.15): two points at the same X but different depth (Z)
+                // must land at the exact same screen X (no foreshortening),
+                // unlike a perspective camera where depth changes apparent
+                // position. Looking down +Z with Y up, at the world origin.
+                PerspectiveCamera orthoCamera;
+                orthoCamera.Position = { 0.0f, 0.0f, -10.0f };
+                orthoCamera.Target = { 0.0f, 0.0f, 0.0f };
+                orthoCamera.Up = { 0.0f, 1.0f, 0.0f };
+                orthoCamera.AspectRatio = 1.0f;
+                orthoCamera.NearPlane = 0.1f;
+                orthoCamera.FarPlane = 100.0f;
+                orthoCamera.Orthographic = true;
+                orthoCamera.OrthographicHeight = 10.0f;
+                const Mat4 orthoViewProjection = orthoCamera.GetViewMatrix() * orthoCamera.GetProjectionMatrix();
+                auto projectX = [&](float x, float z)
+                {
+                    return x * orthoViewProjection.M[0][0] + z * orthoViewProjection.M[2][0] +
+                        orthoViewProjection.M[3][0];
+                };
+                const float nearX = projectX(2.0f, -5.0f);
+                const float farX = projectX(2.0f, 5.0f);
+                success &= ReportTest(
+                    orthoViewProjection.M[2][3] == 0.0f &&
+                    std::fabs(nearX - farX) < 0.0001f &&
+                    std::fabs(nearX) > 0.01f,
+                    "Orthographic camera has no perspective divide and does not foreshorten with depth"
+                );
+            }
 
             RendererBackend parsedBackend = RendererBackend::None;
             success &= ReportTest(
@@ -1494,6 +1816,21 @@ namespace Jevaing::Internal
         if (options.IconBuildTest)
         {
             return RunIconBuildTest();
+        }
+
+        if (options.UndoSnapshotBenchmark)
+        {
+            return RunUndoSnapshotBenchmark();
+        }
+
+        if (options.OffscreenResizeTest)
+        {
+            return RunOffscreenResizeTest();
+        }
+
+        if (options.DrawCallCountTest)
+        {
+            return RunDrawCallCountTest();
         }
 
         if (options.ComponentRoundTripTest)

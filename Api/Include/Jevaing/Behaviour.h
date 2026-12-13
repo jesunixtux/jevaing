@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -327,6 +328,81 @@ namespace Jevaing
     // Factories registered for a scene script path such as "Source/Player.cpp".
     std::vector<BehaviourFactory> FindBehaviourFactories(const std::string& scriptPath);
     bool IsBehaviourRegistered(const std::string& scriptPath);
+
+    // --- Script properties (0.0.15) --------------------------------------
+    // JEVAING_FIELD exposes a Behaviour field to the Inspector and the
+    // .scene file (Unity's "public fields show up in the Inspector"),
+    // without a live script instance to read in Edit mode: the editor reads
+    // and writes the serialized value directly, and it is applied to the
+    // real field right after the Behaviour is constructed, before Awake().
+    // Only float, int and bool fields are supported for now.
+    enum class ScriptFieldType { Float, Int, Bool };
+
+    struct ScriptFieldDescriptor
+    {
+        std::string Name;
+        ScriptFieldType Type = ScriptFieldType::Float;
+        std::function<std::string(const Behaviour&)> GetAsString;
+        std::function<void(Behaviour&, const std::string&)> SetFromString;
+    };
+
+    // Called by JEVAING_FIELD; not meant to be called directly.
+    void RegisterBehaviourFieldDescriptor(const std::string& sourceFile, ScriptFieldDescriptor descriptor);
+    // Reflected fields registered for a scene script path such as "Source/Player.cpp".
+    std::vector<ScriptFieldDescriptor> FindBehaviourFields(const std::string& scriptPath);
+
+    namespace Detail
+    {
+        template <typename T> struct ScriptFieldTypeOf;
+        template <> struct ScriptFieldTypeOf<float> { static constexpr ScriptFieldType Value = ScriptFieldType::Float; };
+        template <> struct ScriptFieldTypeOf<int> { static constexpr ScriptFieldType Value = ScriptFieldType::Int; };
+        template <> struct ScriptFieldTypeOf<bool> { static constexpr ScriptFieldType Value = ScriptFieldType::Bool; };
+
+        inline std::string ScriptFieldToString(float value) { return std::to_string(value); }
+        inline std::string ScriptFieldToString(int value) { return std::to_string(value); }
+        inline std::string ScriptFieldToString(bool value) { return value ? "true" : "false"; }
+
+        // No exceptions: malformed/hand-edited values leave the field at
+        // its current (default-constructed) value instead of crashing.
+        inline void ScriptFieldFromString(const std::string& text, float& out)
+        {
+            char* end = nullptr;
+            const float parsed = std::strtof(text.c_str(), &end);
+            if (end != text.c_str()) out = parsed;
+        }
+        inline void ScriptFieldFromString(const std::string& text, int& out)
+        {
+            char* end = nullptr;
+            const long parsed = std::strtol(text.c_str(), &end, 10);
+            if (end != text.c_str()) out = static_cast<int>(parsed);
+        }
+        inline void ScriptFieldFromString(const std::string& text, bool& out)
+        {
+            out = (text == "true" || text == "1");
+        }
+    }
+
+    template <typename Owner, typename FieldT>
+    bool RegisterBehaviourField(const std::string& sourceFile, const char* fieldName, FieldT Owner::* member)
+    {
+        static_assert(std::is_same_v<FieldT, float> || std::is_same_v<FieldT, int> || std::is_same_v<FieldT, bool>,
+            "JEVAING_FIELD only supports float, int and bool fields for now.");
+        ScriptFieldDescriptor descriptor;
+        descriptor.Name = fieldName;
+        descriptor.Type = Detail::ScriptFieldTypeOf<FieldT>::Value;
+        descriptor.GetAsString = [member](const Behaviour& instance) -> std::string
+        {
+            return Detail::ScriptFieldToString(static_cast<const Owner&>(instance).*member);
+        };
+        descriptor.SetFromString = [member](Behaviour& instance, const std::string& text)
+        {
+            FieldT parsed = static_cast<const Owner&>(instance).*member;
+            Detail::ScriptFieldFromString(text, parsed);
+            static_cast<Owner&>(instance).*member = parsed;
+        };
+        RegisterBehaviourFieldDescriptor(sourceFile, std::move(descriptor));
+        return true;
+    }
 }
 
 #define JEVAING_DETAIL_CONCAT_INNER(a, b) a##b
@@ -346,3 +422,25 @@ namespace Jevaing
         ::Jevaing::RegisterBehaviour(ScriptPath, \
             []() -> std::unique_ptr<::Jevaing::Behaviour> { return std::make_unique<Type>(); }, \
             #Type);
+
+// Exposes a Behaviour field (float, int or bool) to the Inspector and the
+// .scene file, like Unity's public fields. Put it in the same .cpp file as
+// JEVAING_BEHAVIOUR(Type), after it:
+//
+//   class Player : public Jevaing::Behaviour
+//   {
+//   public:
+//       float Speed = 5.0f;
+//       ...
+//   };
+//   JEVAING_BEHAVIOUR(Player)
+//   JEVAING_FIELD(Player, Speed)
+#define JEVAING_FIELD(Type, FieldName) \
+    static const bool JEVAING_DETAIL_CONCAT(jevaingFieldRegistration_, __LINE__) = \
+        ::Jevaing::RegisterBehaviourField(__FILE__, #FieldName, &Type::FieldName);
+
+// Same as JEVAING_FIELD but with an explicit project-relative script path;
+// use it alongside JEVAING_BEHAVIOUR_AT.
+#define JEVAING_FIELD_AT(Type, FieldName, ScriptPath) \
+    static const bool JEVAING_DETAIL_CONCAT(jevaingFieldRegistration_, __LINE__) = \
+        ::Jevaing::RegisterBehaviourField(ScriptPath, #FieldName, &Type::FieldName);

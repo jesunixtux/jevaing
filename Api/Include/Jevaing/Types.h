@@ -260,6 +260,30 @@ namespace Jevaing
             return result;
         }
 
+        // Left-handed orthographic projection (no perspective divide): width
+        // and height are the visible extent in world units, centred on the
+        // view axis. Matches Perspective()'s row-vector/LH conventions
+        // (translation in row 3, w passed through unchanged since there is
+        // no foreshortening).
+        static Mat4 Orthographic(
+            float width,
+            float height,
+            float nearPlane,
+            float farPlane
+        )
+        {
+            Mat4 result = {};
+            const float depth = (farPlane - nearPlane) > 0.0001f ? (farPlane - nearPlane) : 0.0001f;
+            const float safeWidth = width > 0.0001f ? width : 0.0001f;
+            const float safeHeight = height > 0.0001f ? height : 0.0001f;
+            result.M[0][0] = 2.0f / safeWidth;
+            result.M[1][1] = 2.0f / safeHeight;
+            result.M[2][2] = 1.0f / depth;
+            result.M[3][2] = -nearPlane / depth;
+            result.M[3][3] = 1.0f;
+            return result;
+        }
+
         static Mat4 LookAt(
             const Vec3& eye,
             const Vec3& target,
@@ -387,6 +411,11 @@ namespace Jevaing
         float AspectRatio = 16.0f / 9.0f;
         float NearPlane = 0.1f;
         float FarPlane = 100.0f;
+        // When true, GetProjectionMatrix ignores VerticalFovRadians and
+        // produces a true parallel (no-foreshortening) projection instead,
+        // OrthographicHeight world units tall (width follows AspectRatio).
+        bool Orthographic = false;
+        float OrthographicHeight = 10.0f;
 
         Mat4 GetViewMatrix() const
         {
@@ -395,6 +424,15 @@ namespace Jevaing
 
         Mat4 GetProjectionMatrix() const
         {
+            if (Orthographic)
+            {
+                return Mat4::Orthographic(
+                    OrthographicHeight * AspectRatio,
+                    OrthographicHeight,
+                    NearPlane,
+                    FarPlane
+                );
+            }
             return Mat4::Perspective(
                 VerticalFovRadians,
                 AspectRatio,

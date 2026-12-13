@@ -5,7 +5,7 @@ Status: early prototype, not production ready
 
 Script workflow: create a named C++ file in Project, attach it to a Hierarchy entity, then press Play to compile and run the game with the open scene. `Simulate Scene` runs physics in the editor without compiling C++. See the [script tutorial](TUTORIAL-SCRIPTS.es.md).
 
-2026-11-25 update: project names and paths are validated; project/scene saves retain a backup; Windows export requires explicit trust for project CMake scripts, stages selected scenes and can run a two-frame export smoke test. Editor Play still previews a scene copy rather than running game code. C ABI v1 remains experimental. See `TESTING.md` for executed checks.
+2026-11-25 update: project names and paths are validated; project/scene saves retain a backup; Windows export requires explicit trust for project CMake scripts, stages selected scenes and can run a two-frame export smoke test. Editor Play compiles the project's own C/C++ code and runs the real compiled game against a temporary copy of the open scene (so unsaved changes play too, without modifying the scene file). C ABI v1 remains experimental. See `TESTING.md` for executed checks.
 
 The experimental C ABI now covers basic scenes, entities, box physics and textures. An optional Windows native module loader supports versioned C interfaces, dependency manifests and host services. Neither feature is a complete SDK or mod system.
 
@@ -210,7 +210,7 @@ Current renderer work includes:
 - Texture loading and material-oriented tests.
 - Visual smoke tests for triangles, textured sprites, cube rendering, lighting, models, and mixed 2D/3D content.
 
-The editor preview currently draws simplified ImGui representations. It is useful for editing and camera framing, but it is not yet a final offscreen runtime renderer embedded inside the editor.
+The editor's Scene and Game panels render with the real DirectX 11 pipeline through their own offscreen render targets, in Edit and Simulate mode as well as Play; Scene View's Orthographic toggle is the one exception still drawn with the older ImGui-based preview, since there is no real orthographic camera yet.
 
 ## 10. Physics
 
@@ -389,8 +389,12 @@ Editor/build/platform:
 ## 17. Known Limitations
 
 - The editor is still an MVP and not a production editor.
-- `Scene` and `Game` are simplified editor previews, not final embedded runtime render targets.
-- Mouse editing currently supports basic X/Y dragging, not a full transform gizmo.
+- `Scene` and `Game` already render through the real DirectX 11 pipeline (see
+  section 9), including Scene View's Orthographic toggle (a real orthographic
+  camera).
+- The Scene View has a full move/rotate/scale transform gizmo and visual
+  collider-edit handles (box/circle/sphere/capsule), not just basic X/Y
+  dragging.
 - The `Project` panel creates code files but does not provide an integrated code editor.
 - Xbox Dev Mode/UWP is not verified in hardware.
 - GDK targets require authorized Microsoft tooling and are not implemented as full shipping targets.

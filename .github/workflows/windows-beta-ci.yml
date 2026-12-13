@@ -37,6 +37,9 @@ jobs:
             "--build-cancel-test",
             "--gameplay-api-test",
             "--icon-tool-test",
+            "--undo-snapshot-benchmark",
+            "--offscreen-resize-test",
+            "--draw-call-count-test",
             "--physics-scene-serialization-test",
             "--physics-info",
             "--physics-2d-test",
@@ -51,6 +54,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Editor info smoke failed" }
           & .\bin\${{ matrix.configuration }}\JevaingEditor.exe --collider-math-test
           if ($LASTEXITCODE -ne 0) { throw "Collider edit math test failed" }
+          & .\bin\${{ matrix.configuration }}\JevaingEditor.exe --collider-selection-test
+          if ($LASTEXITCODE -ne 0) { throw "Collider selection test failed" }
       - name: Run GPU-backed renderer tests
         shell: pwsh
         run: |

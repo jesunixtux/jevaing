@@ -5,9 +5,13 @@ lists honestly what is missing or different, so you can plan around it.
 
 ## Scripting
 
-- No serialized script fields: public variables of a Behaviour are not shown in
-  the Inspector and not saved per object. Use defaults, tags, names or a
-  component value instead.
+- `JEVAING_FIELD` exposes a Behaviour's `float`/`int`/`bool` field for
+  per-object serialization (saved in the `.scene` file, applied before
+  `Awake()`), but there is no Inspector UI to edit it yet: the editor
+  process never has the project's own scripts compiled in, so it cannot
+  read their reflected fields without executing project code outside of
+  Play/Build. Edit saved values by hand (`scriptfield=` lines in the
+  `.scene` file) for now.
 - No coroutines (`yield return`). Use `Invoke`, `InvokeRepeating` or a timer in `Update`.
 - No `DontDestroyOnLoad`; keep cross-scene data in `PlayerPrefs` or C++ statics.
 - No hot reload: changing code means recompiling (Play does it automatically).
@@ -45,12 +49,13 @@ lists honestly what is missing or different, so you can plan around it.
 
 ## Editor
 
-- No Undo/Redo, no prefab editing mode (prefabs are files created from code or by
-  hand), no animation window, no asset import settings.
+- No prefab editing mode (prefabs are files created from code or by hand),
+  no animation window, no asset import settings. Undo/Redo covers scene
+  edits (see [02-editor.md](02-editor.md#undo-and-redo)); Play/Simulate are
+  not covered by it (Stop already restores the Edit Scene).
 - The Game and Scene panels render with the real DirectX 11 pipeline in
-  Edit/Simulate mode too; Scene View's Orthographic toggle still falls back
-  to an ImDrawList editor preview, since there is no real orthographic
-  camera yet.
+  Edit/Simulate mode too, including Scene View's Orthographic toggle (a real
+  orthographic camera, not an approximation).
 
 ## Platforms
 

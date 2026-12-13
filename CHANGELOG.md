@@ -2,6 +2,172 @@
 
 ## Unreleased
 
+- Batch 2D draw calls: `D3D11Renderer::Flush2DDrawCommands` now merges a
+  run of consecutive quads/sprites/triangles that share the same texture
+  (or are all untextured) into a single `Draw` spanning their combined
+  vertex range, instead of one `Draw` per shape — real batching, not just
+  a lower count, since 2D batches are already vertex-contiguous in append
+  order and share every constant except the texture-on/off flag (which
+  stays consistent for a same-texture run). Found via the Performance
+  panel added earlier this round: CoinRush2D's simple 2D menu went from
+  1336 draw calls to 3, confirmed with a screenshot showing an identical
+  render (text, buttons, background grid) at the new count. Extended
+  `--draw-call-count-test`: 5 same-texture `DrawQuad` calls now assert
+  exactly 1 draw call (previously 5, before batching existed), and a new
+  case with two real in-memory textures interleaved with untextured quads
+  asserts exactly 4 draw calls (one per run), confirming different
+  textures are never merged into the same draw. 3D draw calls are not
+  batched in this round (each mesh instance still issues its own
+  `DrawIndexed`) — left for a future pass; deferred, not attempted
+  half-done.
+- Implement a real orthographic camera for the Scene View's Ortho toggle,
+  removing the last place the editor still used the old hand-rolled
+  ImDrawList projection. `Mat4::Orthographic(width, height, near, far)` is
+  new in the public API (`Api/Include/Jevaing/Types.h`); `PerspectiveCamera`
+  gained `Orthographic`/`OrthographicHeight` fields and branches to it in
+  `GetProjectionMatrix()` — the renderer, `Scene::Render`, and gizmo/handle
+  projection code all already took a generic `PerspectiveCamera`, so no
+  other call site needed to change. `BuildSceneViewCamera` now builds a
+  real orthographic camera when Ortho is active (matching "scale" exactly:
+  world-space view height = viewport pixel height / scale), and the Scene
+  View's real-D3D11-render path (previously gated to Perspective only) now
+  covers both. Verified with a new self-test (two points at the same X but
+  different depth must land at the identical screen X — no foreshortening)
+  and visually: screenshotted a live Roller3D session toggling the
+  orientation gizmo's Persp/Ortho label, confirming parallel edges with no
+  vanishing point, and the collider wireframe gizmos still aligning
+  pixel-for-pixel with the real render. Full regression suite re-verified
+  with no failures.
+- Add script properties: `JEVAING_FIELD(Type, FieldName)` (and
+  `JEVAING_FIELD_AT` for an explicit script path) exposes a Behaviour's
+  `float`/`int`/`bool` fields for serialization, like Unity's public fields
+  — put it in the same `.cpp` as `JEVAING_BEHAVIOUR`. Saved overrides
+  (`scriptfield=<path>|<field>|<value>` in the `.scene` text format) are
+  applied to the real field right after the Behaviour is constructed,
+  before `Awake()`; a field with no saved override keeps its C++ default.
+  `PlayerController` in the CoinRush2D sample now reflects its existing
+  `Speed`/`InvulnerableSeconds` fields as a real, working example (no
+  gameplay change — their defaults are unchanged). Fully covered end to
+  end by `--gameplay-api-test`: default values with no override, override
+  values applied before `Awake`, a field left out of the override list
+  keeping its default, and a full save/load round-trip through the
+  `.scene` file reconstructing a fresh Behaviour with the right values.
+  **Known gap, found and deliberately not shipped around:** an Inspector
+  UI to edit these fields without a text editor was built and then
+  removed after testing showed it can never work as architected —
+  `JevaingEditor.exe` does not have the project's own script `.cpp` files
+  compiled into it (only `Play`/`Build`/the compiled game executable do),
+  so the reflection registry is always empty inside the editor process for
+  every project; the UI rendered nothing for any script, in any project,
+  ever. Executing project code inside the editor process just to read its
+  reflection data would also silently bypass the project build-trust
+  popup, which is not acceptable. For now, script field overrides are
+  edited by hand in the `.scene` file; an Inspector UI needs either a
+  trust-gated manifest-dump step run once during Play/Build, or another
+  mechanism that does not execute arbitrary project code inside the editor
+  process — deferred, not attempted half-done.
+- Add a Performance panel to the editor (Windows menu → Performance): editor
+  UI FPS/frame time (smoothed over the last 60 frames), real GPU draw calls
+  from the Scene View and Game preview offscreen renderers, and GPU memory
+  usage/budget via DXGI's `IDXGIAdapter3::QueryVideoMemoryInfo` (reports
+  "not available" instead of a fake number on adapters/drivers that don't
+  support it). `Renderer`/`D3D11Renderer` gained `GetFrameDrawCallCount()`,
+  reset every `BeginFrame()` and incremented once per real `Draw`/
+  `DrawIndexed` call (skybox, 2D batches, 3D batches — all three call
+  sites). Covered by a new `--draw-call-count-test` (CI): confirms the
+  counter is 0 right after `BeginFrame`, becomes exactly 5 after 5
+  `DrawQuad` calls, and resets instead of accumulating on the next frame.
+  Verified visually in a running editor session (Windows menu → Performance
+  correctly shows live FPS, draw call count and GPU memory for the open
+  CoinRush2D project). Play's own compiled-game process is not sampled
+  (noted in the panel while Play is active); Lua/script-level stats are out
+  of scope since Lua does not exist yet.
+- Fix stale documentation that contradicted the engine's actual, already
+  verified behaviour: several files still claimed "No Undo/Redo" right next
+  to (or even in the same file as) sections describing it working; one file
+  claimed Play "still previews a scene copy rather than running game code"
+  two lines below a sentence saying Play compiles and runs the game; several
+  files described the Scene/Game panels as simplified ImGui-only previews
+  and mouse editing as "basic X/Y dragging" when both panels already render
+  through the real DirectX 11 pipeline with a full transform gizmo and
+  collider-edit handles; and one file listed audio as pending when it is
+  implemented (XAudio2). Fixed in `README.md`, `docs/en/02-editor.md`,
+  `docs/es/02-editor.md`, `docs/en/17-limitations.md`,
+  `docs/es/17-limitaciones.md`, `docs/reference/EDITOR.md`,
+  `docs/reference/CPP-API.md`, `docs/reference/jevaing-documentation.en.md`
+  and its `.es.md` counterpart. The version number (`0.0.14` in several of
+  these files and in `CMakeLists.txt`/`Engine/Core/Version.h`) was left
+  untouched for now; it will be bumped as part of the official 0.0.15
+  finalization pass, not mid-way through it.
+- Harden project trust: `--passive` (screenshot/automation mode) no longer
+  sets `g_autoTrustPlayBuilds`. It never needed to — `--passive` only takes
+  screenshots and cannot press Play itself, since `ImGuiConfigFlags_NoMouse`/
+  `NoKeyboard` discard real input every frame while it's active — but
+  carrying the auto-trust flag anyway meant the trust popup's "never grant
+  trust silently" guarantee depended entirely on that one input-blocking
+  mechanism, with no second line of defense. Only the `--smoke-*` modes
+  (which deliberately drive Play as part of automated testing against known
+  local sample projects) still auto-trust. Verified `--smoke-play`,
+  `--smoke-undo` and `--undo-stress-test` still pass unchanged.
+- Audit the offscreen D3D11 renderer used by the editor's Scene/Game panels
+  for resource leaks and resize robustness (`D3D11Renderer::InitializeOffscreen`
+  / `ResizeOffscreen`). No leak found: render target/depth/shader-resource
+  views are released and recreated on every resize, and the renderer's COM
+  references to the shared device/context are balanced (confirmed by a new
+  `--offscreen-resize-test`, which checks the device's and context's own
+  refcount is unchanged after creating, resizing through 10 cases — tiny,
+  huge, no-op, and the `0x0`/negative "panel minimized" case real Scene/Game
+  panels report via `ImGui::GetContentRegionAvail()` — and destroying a
+  renderer). `ResizeOffscreen` already harmlessly no-ops on non-positive
+  sizes instead of creating a 0-sized texture. Added to CI since it needs no
+  window (creates its own D3D11 device).
+- Fix collider editing to resolve the EXACT component the Inspector's
+  "Edit Collider" checkbox was clicked for, instead of inferring it from
+  "the first collider the entity happens to have" in a fixed priority
+  order (Box2D > Circle2D > Sphere3D > Capsule3D > Box3D). That heuristic
+  could silently edit the wrong collider on an entity carrying more than
+  one collider component at once. `ColliderEditKind` now lives alongside
+  the selected entity id in editor state, set explicitly by each checkbox;
+  editing turns off cleanly if the targeted component is removed or the
+  selection moves to a different entity, instead of falling back to
+  whichever collider remains. Covered by a new `--collider-selection-test`.
+  Also double-checked (no bug found, documented for the record): Inspector
+  Size/Radius fields already match Box2D's and Jolt's half-extent
+  conventions exactly (`Size * |scale| * 0.5`), and the collider gizmo
+  projector already accounts for parent transforms, non-uniform and
+  negative scale, and rotation (uses `Scene::GetWorldTransform` and strips
+  only scale, not rotation, before projecting).
+- Fix a real Undo/Redo data-loss bug: `PerformUndo`/`PerformRedo` moved
+  (`std::move`) the Before/After scene state out of history entries before
+  transferring them between the undo/redo stacks. A second Undo after an
+  intervening Redo restored an already-moved-from (empty) state, corrupting
+  history on the exact "undo, redo, undo again" sequence a real user would
+  do. Entries are now copied between stacks (cheap: they hold `std::string`
+  snapshots, not live `Scene` objects), so the same entry stays fully valid
+  no matter how many times it is undone/redone. Verified by a new
+  `--undo-stress-test` (108 consecutive Undo/Redo calls across 6 repeated
+  cycles over the same 6 entries: create, rename, add component, create +
+  reparent, duplicate, delete — checks entity count and field values stay
+  correct at every cycle) and the existing `--smoke-undo`.
+- Fix a real performance bug: `UpdateUndoSystem()` re-snapshotted the whole
+  scene to a throwaway temp file on **every single frame**, even while
+  completely idle (nothing being edited). It now does nothing at all unless
+  something actually changed since the last checkpoint. Snapshots
+  themselves no longer touch disk either: added `Scene::SaveToString()` /
+  `Scene::LoadFromString()` (the same `.scene` text format, refactored out
+  of the existing file-based `Save`/`LoadFromFile` so there is one parser,
+  not two) and the editor's history now uses those instead of a
+  save-to-temp-file-then-load `CloneScene` helper. Verified by a new
+  `--undo-idle-test` (confirms zero new undo entries — and, checked
+  manually, zero temp files — across idle frames) and by real benchmarks:
+  `--undo-snapshot-benchmark` builds scenes of 100/1,000/10,000 entities
+  (a realistic mix of mesh/sprite/collider/rigidbody components) and times
+  save/load. Measured on an AMD Ryzen 5 5600X (6C/12T, ~36 GB RAM, Windows
+  11): Release — 100: save 1.06 ms / load 2.48 ms; 1,000: save 8.56 ms /
+  load 17.77 ms; 10,000: save 91.8 ms / load 188.4 ms (snapshot sizes
+  46.9 KiB / 470 KiB / 4.7 MiB). A capture/restore now only ever runs once
+  per actual edit, not every frame, and on failure to restore a snapshot the
+  editor keeps the current scene untouched rather than losing it.
 - Extend the real-rendering work above to **Scene View** too: it now renders
   through the editor's own free camera (yaw/pitch/zoom) via a new explicit
   camera-override API (`Scene::Render(Graphics3D&, const PerspectiveCamera*)`,

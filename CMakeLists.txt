@@ -199,6 +199,7 @@ if(WIN32)
             user32
             gdi32
             shell32
+            psapi
             d3d11
             dxgi
             d3dcompiler

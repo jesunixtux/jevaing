@@ -61,6 +61,13 @@ namespace Jevaing::Internal
             return 0;
         }
 
+        // Draw calls (Draw/DrawIndexed) issued since the last BeginFrame,
+        // for a performance panel. Backends that don't track this return 0.
+        virtual std::size_t GetFrameDrawCallCount() const
+        {
+            return 0;
+        }
+
         static std::unique_ptr<Renderer> Create(
             const RendererConfig& config,
             Window& window

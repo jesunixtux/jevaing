@@ -114,9 +114,8 @@ the scene's own camera. Scene View renders through the editor's own free
 camera (yaw/pitch/zoom) instead, via an explicit camera override
 (`Scene::Render(..., cameraOverride)`); its gizmos, collider wireframes and
 grid are computed from that same camera matrix, so they line up with the
-real image pixel for pixel. The one gap: the Orthographic toggle in Scene
-View still uses the older ImDrawList preview, since this engine has no real
-orthographic camera yet; it falls back automatically.
+real image pixel for pixel. The Orthographic toggle in Scene View uses a
+real orthographic camera too, not an approximation.
 
 ## Project Settings
 
@@ -153,8 +152,8 @@ Choose the scenes included in the build and the startup scene, then
 
 ## Current editor limits
 
-- Scene and Game previews in Edit mode are drawn by the editor; the real DirectX
-  renderer is what you see in Play.
-- No Undo/Redo yet. Save often (Ctrl+S).
+- Scene and Game previews render with the real DirectX 11 pipeline in Edit and
+  Simulate mode too, not just Play, including Scene View's Orthographic
+  toggle (a real orthographic camera, not an approximation).
 - Prefabs are created from code (`Scene::SavePrefab`) or written by hand; there is
   no drag-to-create-prefab in the editor yet. See [11-scenes-prefabs-saving.md](11-scenes-prefabs-saving.md).
