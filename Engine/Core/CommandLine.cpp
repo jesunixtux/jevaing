@@ -243,6 +243,10 @@ namespace Jevaing::Internal
             {
                 options.DrawCallCountTest = true;
             }
+            else if (argument == "--font-render-test")
+            {
+                options.FontRenderTest = true;
+            }
             else if (argument == "--dump-script-fields")
             {
                 if (index + 2 >= argc)

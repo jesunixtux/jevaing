@@ -164,12 +164,27 @@ namespace Jevaing
         }
     }
 
-    float MeasureText2D(const std::string& text, float height)
+    float MeasureText2D(const std::string& text, float height, const Font* font)
     {
         if (text.empty() || height <= 0.0f) return 0.0f;
+        const std::vector<char32_t> codepoints = DecodeUtf8(text);
+        if (codepoints.empty()) return 0.0f;
+
+        if (font && !font->Empty())
+        {
+            const float scale = height / font->PixelHeight;
+            const float aspect = (std::max)(0.1f, Screen::AspectRatio());
+            float totalAdvance = 0.0f;
+            for (const char32_t codepoint : codepoints)
+            {
+                const auto glyphIt = font->Glyphs.find(codepoint);
+                totalAdvance += (glyphIt != font->Glyphs.end() ? glyphIt->second.AdvanceX : 0.0f) * scale;
+            }
+            return totalAdvance / aspect;
+        }
+
         const float pixelX = height / 7.0f / (std::max)(0.1f, Screen::AspectRatio());
-        const std::size_t count = DecodeUtf8(text).size();
-        return pixelX * 6.0f * static_cast<float>(count) - pixelX;
+        return pixelX * 6.0f * static_cast<float>(codepoints.size()) - pixelX;
     }
 
     void Graphics2D::DrawSpriteQuad(const std::shared_ptr<const Texture2D>& texture,
@@ -185,12 +200,69 @@ namespace Jevaing
         DrawSprite(texture, (minimum + maximum) * 0.5f, maximum - minimum, tint);
     }
 
+    void Graphics2D::DrawSpriteQuadUV(const std::shared_ptr<const Texture2D>& texture,
+        const Vec2 (&corners)[4], const Vec2&, const Vec2&, const Color& tint)
+    {
+        // Backends that don't override this (e.g. the null renderer) just
+        // ignore the sub-rect and draw the whole texture; they don't
+        // produce real pixels either way.
+        DrawSpriteQuad(texture, corners, tint);
+    }
+
     void Graphics2D::DrawText2D(const std::string& text, const Vec2& center,
-        float height, const Color& color)
+        float height, const Color& color, const Font* font)
     {
         if (text.empty() || height <= 0.0f) return;
         const std::vector<char32_t> codepoints = DecodeUtf8(text);
         if (codepoints.empty()) return;
+
+        if (font && !font->Empty())
+        {
+            const float scale = height / font->PixelHeight;
+            const float aspect = (std::max)(0.1f, Screen::AspectRatio());
+
+            float totalAdvance = 0.0f;
+            for (const char32_t codepoint : codepoints)
+            {
+                const auto glyphIt = font->Glyphs.find(codepoint);
+                totalAdvance += (glyphIt != font->Glyphs.end() ? glyphIt->second.AdvanceX : 0.0f) * scale;
+            }
+
+            // Baseline placed so the font's typical ascent/descent band is
+            // vertically centred on `center`, matching how the built-in
+            // bitmap font centres its fixed 7-pixel glyph height.
+            const float ascent = font->Ascent * scale;
+            const float descent = font->Descent * scale;
+            const float baselineY = center.Y - (ascent + descent) * 0.5f;
+
+            float penX = center.X - (totalAdvance / aspect) * 0.5f;
+            for (const char32_t codepoint : codepoints)
+            {
+                const auto glyphIt = font->Glyphs.find(codepoint);
+                if (glyphIt == font->Glyphs.end()) continue;
+                const FontGlyph& glyph = glyphIt->second;
+
+                if (glyph.Width > 0.0f && glyph.Height > 0.0f)
+                {
+                    const float quadWidth = (glyph.Width * scale) / aspect;
+                    const float quadHeight = glyph.Height * scale;
+                    const float left = penX + (glyph.OffsetX * scale) / aspect;
+                    const float top = baselineY + glyph.OffsetY * scale;
+                    const Vec2 corners[4] = {
+                        { left, top },
+                        { left + quadWidth, top },
+                        { left + quadWidth, top - quadHeight },
+                        { left, top - quadHeight }
+                    };
+                    DrawSpriteQuadUV(font->Atlas, corners,
+                        { glyph.U0, glyph.V0 }, { glyph.U1, glyph.V1 }, color);
+                }
+
+                penX += (glyph.AdvanceX * scale) / aspect;
+            }
+            return;
+        }
+
         const float pixel = height / 7.0f;
         // -1..1 is stretched to the window, so divide X by the aspect ratio to
         // keep the 5x7 glyph pixels square.

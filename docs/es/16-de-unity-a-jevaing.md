@@ -53,7 +53,7 @@ con sufijo `Component` (Image, Text y Button llevan prefijo `UI`).
 - `GetRotation`/`SetRotation` operan sobre la rotación local.
 - `Translate` usa espacio del mundo.
 - El ratón devuelve píxeles con origen arriba a la izquierda.
-- `JEVAING_FIELD` serializa un campo de Behaviour, pero todavía no se muestra en el Inspector (sin UI; los valores guardados se editan a mano en el archivo `.scene`).
+- `JEVAING_FIELD` serializa un campo de Behaviour y se muestra en el Inspector; el editor aprende los campos de un script la primera vez que se presiona Play con él adjunto.
 - No hay corutinas; usa temporizadores o `Invoke`.
 - Los cambios en scripts necesitan recompilación.
 - Escape no cierra automáticamente un juego iniciado con `RunProject`.

@@ -111,6 +111,14 @@ namespace Jevaing::Internal
             bool flipY
         ) override;
 
+        void DrawSpriteQuadUV(
+            const std::shared_ptr<const Texture2D>& texture,
+            const Vec2 (&corners)[4],
+            const Vec2& uvMin,
+            const Vec2& uvMax,
+            const Color& tint
+        ) override;
+
         void SetCamera(const PerspectiveCamera& camera) override;
         void DrawSkybox(const Skybox& skybox) override;
 

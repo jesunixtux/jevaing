@@ -103,7 +103,7 @@ instead of properties. Most concepts map one to one.
 
 - Rotations are stored as Euler angles in **radians**.
 - `Input::GetMousePosition()` has (0,0) at the **top-left**.
-- `JEVAING_FIELD` serializes a Behaviour field, but it is not shown in the Inspector yet (no UI; edit saved values by hand in the `.scene` file).
+- `JEVAING_FIELD` serializes a Behaviour field and shows it in the Inspector; the editor learns a script's fields the first time you press Play with it attached.
 - Changing C++ code requires recompiling (Play does it for you).
 - Escape does not quit games started with `RunProject`; call `Application::Quit()`.
 

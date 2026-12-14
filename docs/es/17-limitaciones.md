@@ -7,12 +7,11 @@ producción equivalente.
 ## Scripts
 
 - `JEVAING_FIELD` expone un campo `float`/`int`/`bool` de un Behaviour para
-  serialización por objeto (guardado en el `.scene`, aplicado antes de
-  `Awake()`), pero todavía no hay UI de Inspector para editarlo: el
-  proceso del editor nunca tiene compilados los scripts propios del
-  proyecto, así que no puede leer su reflexión sin ejecutar código del
-  proyecto fuera de Play/Build. Por ahora se edita a mano (líneas
-  `scriptfield=` en el archivo `.scene`).
+  serialización por objeto, editable desde el Inspector. El editor no
+  tiene compilados los scripts del proyecto, así que no puede leer su
+  reflexión por sí mismo: la aprende de un manifiesto que la propia build
+  de Play escribe la primera vez que se presiona Play con ese script
+  adjunto a la escena abierta.
 - Sin corutinas, `DontDestroyOnLoad` ni recarga de código en caliente.
 - Cambiar C++ requiere recompilar; Play automatiza la compilación.
 
@@ -25,8 +24,13 @@ producción equivalente.
 - Sin tilemaps, atlas de sprites, recorte automático o imágenes de nueve zonas.
 - Una cámara principal por tipo; sin render textures.
 - Camera 2D no rota la vista.
-- Fuente integrada 5×7; cubre ASCII más letras acentuadas del español y ¿ ¡,
-  pero no hay fuentes TrueType ni acentos de otros idiomas todavía.
+- `Assets::LoadFont` rasteriza un archivo .ttf/.otf real (ASCII + Latin-1
+  Supplement, cubre español y la mayoría de idiomas de Europa occidental)
+  y `DrawText2D`/`MeasureText2D` lo aceptan; la fuente de mapa de bits 5×7
+  integrada sigue siendo la opción por defecto si no se pasa ninguna
+  fuente. Los componentes UIText/UIButton todavía solo usan la fuente de
+  mapa de bits (sin selector de fuente en el Inspector); usa un `Font`
+  desde código vía `OnGUI` por ahora.
 
 ## Física
 

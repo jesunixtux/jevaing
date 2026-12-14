@@ -1155,10 +1155,93 @@ namespace Jevaing::Internal
             if (ok) Logger::Info("[PASS] Draw-call counter resets every frame and counts exactly one per draw");
             return ok ? 0 : 2;
         }
+
+        // Real TrueType font rendering test (0.0.15): loads an actual .ttf,
+        // confirms its rasterized atlas really contains glyph coverage (not
+        // a blank texture), confirms measurement is sane, and confirms the
+        // real D3D11 pipeline accepts and draws it without error. Uses a
+        // Windows system font since this whole test is Windows/D3D11-only
+        // anyway (same precedent as the other D3D11 tests in this file).
+        int RunFontRenderTest()
+        {
+            std::string fontError;
+            const std::shared_ptr<const Font> font =
+                Assets::LoadFont("C:\\Windows\\Fonts\\arial.ttf", 48.0f, &fontError);
+            if (!font || font->Empty())
+            {
+                Logger::Error("Font render test: could not load a test font (" + fontError + ").");
+                return 2;
+            }
+
+            bool ok = true;
+            const auto glyphA = font->Glyphs.find(U'A');
+            if (glyphA == font->Glyphs.end() || glyphA->second.Width <= 0.0f ||
+                glyphA->second.Height <= 0.0f || glyphA->second.AdvanceX <= 0.0f)
+            {
+                Logger::Error("Font render test: glyph 'A' is missing or has no size/advance.");
+                ok = false;
+            }
+
+            // The atlas must actually contain rasterized coverage (alpha),
+            // not just a correctly-shaped but blank texture.
+            bool anyCoverage = false;
+            for (std::size_t i = 3; i < font->Atlas->Pixels.size(); i += 4)
+                if (font->Atlas->Pixels[i] != 0) { anyCoverage = true; break; }
+            if (!anyCoverage)
+            {
+                Logger::Error("Font render test: the font atlas has no rasterized glyph coverage at all.");
+                ok = false;
+            }
+
+            if (!(MeasureText2D("AA", 1.0f, font.get()) > MeasureText2D("A", 1.0f, font.get()) &&
+                MeasureText2D("A", 1.0f, font.get()) > 0.0f))
+            {
+                Logger::Error("Font render test: MeasureText2D with a real font did not behave sensibly.");
+                ok = false;
+            }
+
+            ID3D11Device* device = nullptr;
+            ID3D11DeviceContext* context = nullptr;
+            D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
+            const HRESULT created = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, &device, &featureLevel, &context);
+            if (FAILED(created) || !device || !context)
+            {
+                Logger::Error("Font render test: could not create a D3D11 device (no GPU/driver available).");
+                return 2;
+            }
+            {
+                Internal::D3D11Renderer renderer(Internal::RendererConfig{});
+                if (!renderer.InitializeOffscreen(device, context, 320, 180))
+                {
+                    Logger::Error("Font render test: InitializeOffscreen failed.");
+                    ok = false;
+                }
+                renderer.BeginFrame();
+                renderer.DrawText2D("Jevaing \xc3\x91", { 0.0f, 0.0f }, 0.3f, Color::White(), font.get());
+                renderer.EndFrame();
+                if (renderer.GetFrameDrawCallCount() == 0)
+                {
+                    Logger::Error("Font render test: DrawText2D with a real font issued no draw calls.");
+                    ok = false;
+                }
+            }
+            context->Release();
+            device->Release();
+
+            if (ok) Logger::Info("[PASS] Real TrueType font loads, rasterizes real glyph coverage and renders");
+            return ok ? 0 : 2;
+        }
 #else
         int RunOffscreenResizeTest()
         {
             Logger::Error("Offscreen resize test requires Windows/DirectX 11.");
+            return 2;
+        }
+
+        int RunFontRenderTest()
+        {
+            Logger::Error("Font render test requires Windows/DirectX 11.");
             return 2;
         }
 
@@ -1884,6 +1967,11 @@ namespace Jevaing::Internal
         if (options.DrawCallCountTest)
         {
             return RunDrawCallCountTest();
+        }
+
+        if (options.FontRenderTest)
+        {
+            return RunFontRenderTest();
         }
 
         if (options.ComponentRoundTripTest)

@@ -968,7 +968,7 @@ namespace Jevaing
             if (entity->UIText)
                 graphics.DrawText2D(entity->UIText->Text, rect.Center,
                     entity->UIText->FontSize * 2.0f / resolution.Y,
-                    entity->UIText->Color);
+                    entity->UIText->Color, entity->UIText->FontAsset.get());
         }
     }
 
@@ -1329,6 +1329,8 @@ namespace Jevaing
                      << "uitext.color=" << ColorToString(entity.UIText->Color) << "\n"
                      << "uitext.fontSize=" << entity.UIText->FontSize << "\n"
                      << "uitext.raycast=" << (entity.UIText->RaycastTarget ? 1 : 0) << "\n";
+                if (!entity.UIText->FontPath.empty())
+                    file << "uitext.font=" << entity.UIText->FontPath << "\n";
             }
             if (entity.UIButton)
             {
@@ -1942,6 +1944,11 @@ namespace Jevaing
                 current->UIText = current->UIText.value_or(UITextComponent{});
                 if (!ParseBool(value, current->UIText->RaycastTarget))
                 { error = ParseError(key, lineNumber, path); return false; }
+            }
+            else if (key == "uitext.font")
+            {
+                current->UIText = current->UIText.value_or(UITextComponent{});
+                current->UIText->FontPath = value;
             }
             else if (key == "uibutton.interactable")
             {
@@ -2628,6 +2635,28 @@ namespace Jevaing
                 {
                     error = "Entity " + std::to_string(entity.Id) +
                         " references missing UI texture: " + entity.UIImage->TexturePath +
+                        " (" + loadError + ")";
+                    return;
+                }
+            }
+
+            if (entity.UIText && !entity.UIText->FontPath.empty())
+            {
+                const fs::path fontPath = assetPath(entity.UIText->FontPath);
+                if (fontPath.empty())
+                {
+                    error = "UI text font path escapes asset directory: " + entity.UIText->FontPath;
+                    return;
+                }
+                std::string loadError;
+                // Baked at a fixed, reasonably large pixel height; DrawText2D
+                // scales the atlas to whatever FontSize is set at draw time,
+                // same as the built-in bitmap font.
+                entity.UIText->FontAsset = Assets::LoadFont(fontPath.string(), 48.0f, &loadError);
+                if (!entity.UIText->FontAsset)
+                {
+                    error = "Entity " + std::to_string(entity.Id) +
+                        " references missing/invalid UI text font: " + entity.UIText->FontPath +
                         " (" + loadError + ")";
                     return;
                 }

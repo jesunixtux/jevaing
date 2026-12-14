@@ -6,12 +6,10 @@ lists honestly what is missing or different, so you can plan around it.
 ## Scripting
 
 - `JEVAING_FIELD` exposes a Behaviour's `float`/`int`/`bool` field for
-  per-object serialization (saved in the `.scene` file, applied before
-  `Awake()`), but there is no Inspector UI to edit it yet: the editor
-  process never has the project's own scripts compiled in, so it cannot
-  read their reflected fields without executing project code outside of
-  Play/Build. Edit saved values by hand (`scriptfield=` lines in the
-  `.scene` file) for now.
+  per-object serialization, editable in the Inspector. The editor doesn't
+  have the project's scripts compiled in, so it learns a script's fields
+  from a manifest the Play build writes out the first time you press Play
+  with that script attached to the open scene.
 - No coroutines (`yield return`). Use `Invoke`, `InvokeRepeating` or a timer in `Update`.
 - No `DontDestroyOnLoad`; keep cross-scene data in `PlayerPrefs` or C++ statics.
 - No hot reload: changing code means recompiling (Play does it automatically).
@@ -23,8 +21,12 @@ lists honestly what is missing or different, so you can plan around it.
   custom shaders/materials (only base colour + texture).
 - 3D Mesh Renderer has no rotation-aware frustum culling or LOD.
 - 2D: no sprite atlases/slicing (one image per frame), no tilemaps, no 9-slice.
-- Built-in font only (5×7 pixels); covers ASCII plus Spanish accented letters
-  and ¿ ¡, but no TrueType fonts and no other languages' accented letters yet.
+- `Assets::LoadFont` rasterizes a real .ttf/.otf file (ASCII + Latin-1
+  Supplement, covering Spanish and most Western European accented
+  letters) and `DrawText2D`/`MeasureText2D` accept it; the built-in 5×7
+  bitmap font remains the default when no font is passed. UIText/UIButton
+  components still only use the built-in bitmap font (no Inspector font
+  picker yet); use a `Font` from code via `OnGUI` for now.
 - No render textures or multiple cameras rendering at once (one primary 3D
   camera and one primary 2D camera).
 

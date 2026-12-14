@@ -38,6 +38,49 @@
   vanishing point, and the collider wireframe gizmos still aligning
   pixel-for-pixel with the real render. Full regression suite re-verified
   with no failures.
+- Add real TrueType/OpenType font rendering via `stb_truetype` (already
+  fetched as a dependency; no new external library). `Assets::LoadFont(path,
+  pixelHeight)` rasterizes a .ttf/.otf file (ASCII + Latin-1 Supplement —
+  Spanish and most Western European accented letters) into a cached `Font`
+  atlas texture; `Graphics2D::DrawText2D`/`MeasureText2D` gained an optional
+  trailing `const Font*` argument (default `nullptr` keeps the exact
+  existing 5×7 bitmap-font behaviour, zero call-site changes needed
+  anywhere). Glyphs render through a new `DrawSpriteQuadUV` primitive (an
+  arbitrary texture sub-rectangle, for atlas sampling) rather than a new
+  shader, reusing the existing textured-quad pipeline. Vertical centring
+  matches the font's real ascent/descent metrics. Verified for real: a new
+  `--font-render-test` loads an actual Windows system font, confirms the
+  baked atlas has real non-zero rasterized glyph coverage (not a blank
+  texture), confirms `MeasureText2D` behaves sensibly, and confirms a real
+  D3D11Renderer accepts and draws it; also temporarily wired into the
+  CoinRush2D sample's `OnGUI` and run as a real compiled game to confirm it
+  initializes and runs with no errors end to end, then reverted (no
+  permanent sample change). UIText/UIButton components and the Inspector
+  do not have a font picker yet — this is a code-only API for now, deferred
+  honestly rather than rushed; `Assets::LoadFont` doesn't change rendering
+  anywhere unless a project explicitly calls it. Full regression suite
+  re-verified with no failures.
+- Give the Inspector a safe way to edit script fields after all: a Play
+  build now dumps its own `JEVAING_FIELD` reflection (names, types, C++
+  default values) for every script attached in the open scene to a small
+  project-local manifest (`.jevaing-script-fields.manifest`, gitignored),
+  via a new generic `--dump-script-fields <path> <scripts>` mode every
+  compiled Jevaing game already supports (writes the manifest and exits
+  immediately, no window, no gameplay). This runs the project's own
+  already-compiled, already-trusted executable — the same one about to be
+  launched as the real Play session — so it never executes project code
+  inside the editor process and never bypasses the build-trust popup.
+  The Inspector now reads this manifest (not live reflection) to show
+  editable `DragFloat`/`DragInt`/`Checkbox` widgets for each attached
+  script's fields, falling back to "press Play once" text when a script's
+  fields aren't known yet. Verified end to end against the real
+  CoinRush2D sample (not simulated): pressed Play, confirmed the manifest
+  file was written with `PlayerController`'s `Speed`/`InvulnerableSeconds`
+  and their real default values, stopped Play, and screenshotted the
+  Inspector correctly showing both as editable fields under the attached
+  script. Full regression suite re-verified with no failures, including
+  the existing `--smoke-play`/`--smoke-simulate`/`--smoke-undo` paths this
+  touches indirectly through `FinishPlayBuild`.
 - Add script properties: `JEVAING_FIELD(Type, FieldName)` (and
   `JEVAING_FIELD_AT` for an explicit script path) exposes a Behaviour's
   `float`/`int`/`bool` fields for serialization, like Unity's public fields

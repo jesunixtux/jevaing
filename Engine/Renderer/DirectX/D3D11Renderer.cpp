@@ -977,6 +977,33 @@ float4 PSMain3D(VSOutput input) : SV_TARGET
         m_2DDrawBatches.push_back(batch);
     }
 
+    void D3D11Renderer::DrawSpriteQuadUV(
+        const std::shared_ptr<const Texture2D>& texture,
+        const Vec2 (&corners)[4],
+        const Vec2& uvMin,
+        const Vec2& uvMax,
+        const Color& tint
+    )
+    {
+        auto vertex = [&](const Vec2& position, float u, float v) -> D3D11Vertex
+        {
+            return { { position.X, position.Y, 0.0f }, { 0.0f, 0.0f, -1.0f }, { u, v },
+                { tint.R, tint.G, tint.B, tint.A } };
+        };
+        D3D112DDrawBatch batch;
+        batch.StartVertex = m_frame2DVertices.size();
+        m_frame2DVertices.push_back(vertex(corners[0], uvMin.X, uvMin.Y));
+        m_frame2DVertices.push_back(vertex(corners[1], uvMax.X, uvMin.Y));
+        m_frame2DVertices.push_back(vertex(corners[2], uvMax.X, uvMax.Y));
+        m_frame2DVertices.push_back(vertex(corners[0], uvMin.X, uvMin.Y));
+        m_frame2DVertices.push_back(vertex(corners[2], uvMax.X, uvMax.Y));
+        m_frame2DVertices.push_back(vertex(corners[3], uvMin.X, uvMax.Y));
+        batch.VertexCount = 6;
+        batch.Texture = texture;
+        batch.Constants.TextureState[0] = texture && !texture->Empty() ? 1.0f : 0.0f;
+        m_2DDrawBatches.push_back(batch);
+    }
+
     void D3D11Renderer::SetCamera(const PerspectiveCamera& camera)
     {
         m_camera = camera;

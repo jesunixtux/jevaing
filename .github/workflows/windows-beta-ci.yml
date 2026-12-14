@@ -40,6 +40,7 @@ jobs:
             "--undo-snapshot-benchmark",
             "--offscreen-resize-test",
             "--draw-call-count-test",
+            "--font-render-test",
             "--physics-scene-serialization-test",
             "--physics-info",
             "--physics-2d-test",

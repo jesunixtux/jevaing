@@ -62,6 +62,7 @@ namespace Jevaing::Internal
         bool UndoSnapshotBenchmark = false;
         bool OffscreenResizeTest = false;
         bool DrawCallCountTest = false;
+        bool FontRenderTest = false;
         bool RuntimeTest = false;
         bool HasFrameLimit = false;
         std::uint64_t FrameLimit = 0;

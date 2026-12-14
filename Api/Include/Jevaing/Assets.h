@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Types.h"
@@ -28,6 +29,43 @@ namespace Jevaing
         {
             return Width <= 0 || Height <= 0 || Pixels.empty();
         }
+    };
+
+    // One rasterized glyph within a Font's atlas texture, in pixels at the
+    // font's baked PixelHeight (see Font below). AdvanceX/OffsetX/OffsetY
+    // follow the usual font-rendering convention: the pen only ever moves
+    // along the baseline by AdvanceX; a glyph's visible quad is offset
+    // from the pen position by (OffsetX, OffsetY) and sized Width x Height.
+    struct FontGlyph
+    {
+        float AdvanceX = 0.0f;
+        float OffsetX = 0.0f;
+        float OffsetY = 0.0f;
+        float Width = 0.0f;
+        float Height = 0.0f;
+        // UV rect within Atlas, 0..1.
+        float U0 = 0.0f, V0 = 0.0f, U1 = 0.0f, V1 = 0.0f;
+    };
+
+    // A TrueType/OpenType font (.ttf/.otf) rasterized once into a single
+    // texture atlas at a fixed pixel size (see Assets::LoadFont). Covers
+    // codepoints 0x20-0xFF (ASCII plus the Latin-1 Supplement), enough for
+    // English, Spanish and most Western European languages' accented
+    // letters; unsupported codepoints are simply not drawn.
+    struct Font
+    {
+        std::string SourcePath;
+        float PixelHeight = 0.0f;
+        // Pixels at PixelHeight, from the font's own vertical metrics:
+        // Ascent is the distance above the baseline, Descent is the
+        // (negative) distance below it, used to vertically centre a line
+        // of text the same way the built-in bitmap font does.
+        float Ascent = 0.0f;
+        float Descent = 0.0f;
+        std::shared_ptr<const Texture2D> Atlas;
+        std::unordered_map<char32_t, FontGlyph> Glyphs;
+
+        bool Empty() const { return !Atlas || Atlas->Empty() || Glyphs.empty(); }
     };
 
     struct Material
@@ -171,6 +209,16 @@ namespace Jevaing
             int width = 128,
             int height = 128,
             int cellSize = 16
+        );
+
+        // Rasterizes a .ttf/.otf file into a Font atlas at pixelHeight (the
+        // glyphs' baked resolution; DrawText2D scales the result to whatever
+        // height is requested at draw time, same as the built-in bitmap
+        // font). Cached per (path, pixelHeight).
+        std::shared_ptr<const Font> LoadFont(
+            const std::string& path,
+            float pixelHeight = 32.0f,
+            std::string* error = nullptr
         );
 
         void ClearCache();

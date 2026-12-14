@@ -82,6 +82,10 @@ namespace Jevaing
         Color Color = { 1.0f, 1.0f, 1.0f, 1.0f };
         float FontSize = 24.0f;
         bool RaycastTarget = false;
+        // Optional .ttf/.otf under Assets; empty keeps the built-in 5x7
+        // bitmap font (the historical default, unchanged).
+        std::string FontPath;
+        std::shared_ptr<const Font> FontAsset;
     };
 
     struct UIButtonComponent

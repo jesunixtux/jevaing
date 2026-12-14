@@ -59,5 +59,12 @@ puntuación. Las minúsculas se muestran en mayúsculas. Ya admite las letras
 acentuadas del español (á é í ó ú ü ñ, y sus mayúsculas) y los signos de
 apertura ¿ ¡ como glifos propios, leídos desde texto UTF-8. Otras letras
 Unicode (acentos de otros idiomas) todavía no están en la fuente y se
-muestran como `?`; para esas usa imágenes o un Text basado en texturas.
+muestran como `?`.
+
+Para una fuente real, carga un archivo .ttf/.otf con
+`Assets::LoadFont(path, pixelHeight)` y pasa el resultado como último
+argumento opcional de `DrawText2D`/`MeasureText2D` desde `OnGUI`; cubre
+ASCII más Latin-1 Supplement (español y la mayoría de idiomas de Europa
+occidental). Los componentes UIText/UIButton todavía no tienen selector de
+fuente en el Inspector, así que por ahora solo funciona desde código.
 No hay campos de texto, sliders, scroll ni grupos de distribución automática.
