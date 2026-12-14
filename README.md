@@ -8,27 +8,38 @@ Windows desktop is the only graphical platform currently implemented; the editor
 
 Try the playable samples [CoinRush2D](Samples/CoinRush2D/README.md) (2D) and [Roller3D](Samples/Roller3D/README.md) (3D), or the earlier [SkyDodge2D](Samples/SkyDodge2D/README.md). SkyDodge2D's Windows Release ZIP is generated locally at `Samples/SkyDodge2D/Builds/SkyDodge2D-Windows-x64-Release.zip`; the portable build needs no Jevaing or Visual C++ Redistributable installation on the target PC. The procedural 3D skybox is described in [SKYBOX.md](docs/reference/SKYBOX.md).
 
-> **Current version:** `0.0.14`
+> **Current version:** `0.0.15`
 >
-> **Codename:** `TBD`
+> **Codename:** `Stability Pass`
 >
 > **Status:** early prototype, not production ready.
 
-## What 0.0.14 Adds
+## What's New in 0.0.15
 
-Jevaing 0.0.14 turns the editor prototype into a more functional Unity-style mockup on top of the existing build-target foundations:
+0.0.15 is a finalization and stability pass over the 0.0.14 editor: real bugs
+fixed, the Scene/Game panels' remaining fake-preview paths replaced with the
+real DirectX pipeline, and a few new capabilities, all verified (not just
+compiled) against real projects:
 
-- `JevaingEditor.exe` as a separate executable.
-- Dear ImGui docking UI for Project Browser, Hierarchy, Scene, Game, Inspector, Project, Console and Build Settings.
-- Project creation from a portable C/C++ CMake template.
-- Scene save/load through the existing runtime `Scene` format.
-- Edit Mode / Play Mode separation with snapshot restore.
-- Scene View camera navigation with reset, zoom, mouse wheel zoom, and middle/right mouse panning.
-- Play Mode edits run against a runtime scene copy; Stop discards runtime changes and restores the editable scene.
-- Windows Desktop x64 build target that creates an external game executable.
-- Neutral public gamepad API backed by XInput on Windows.
-- Experimental Xbox Dev Mode / UWP target entry and `Samples/XboxSmokeTest`.
-- Xbox GDK target detection/preparation without private SDK code.
+- Undo/Redo (Ctrl+Z/Ctrl+Y): fixed a data-loss bug and a per-frame
+  performance bug in the history system; snapshots are in-memory, zero
+  disk I/O.
+- Scene View's Orthographic toggle now uses a real orthographic camera
+  (previously an older hand-rolled projection); Scene/Game already
+  rendered through the real DirectX 11 pipeline in Edit/Simulate mode.
+- Collider editing in the Inspector now resolves the exact
+  Inspector-selected component instead of a fixed priority order.
+- A Performance panel (Windows menu) shows live FPS, real GPU draw calls
+  and GPU memory usage; found and fixed a real 2D draw-call batching gap
+  in the process (1336 → 3 draw calls on a simple 2D menu).
+- `--passive` (screenshot/automation mode) no longer carries the
+  project-trust-bypassing flag it never needed.
+- `JEVAING_FIELD` exposes `Behaviour` fields (Unity-style public fields)
+  for per-object serialization, editable in the Inspector once a Play
+  build has told the editor about them.
+- Real TrueType/OpenType font rendering (`Assets::LoadFont`, via
+  `stb_truetype`) alongside the existing built-in bitmap font; `UIText`
+  can reference a `.ttf`/`.otf` file directly from the Inspector.
 
 0.0.10 physics remains in place: Box2D 3.1.1 and Jolt 5.6.0 are real private backends behind neutral Jevaing APIs.
 
@@ -52,8 +63,16 @@ The editor currently provides:
 
 - Project Browser: create/open project.
 - Hierarchy: select, create, delete and parent/child display.
-- Inspector: edit name/transform and add/remove core components.
-- Scene View: editor-rendered grid/bounds preview with independent view pan/zoom.
+- Inspector: edit name/transform, add/remove core components, visually edit
+  colliders (box/circle/sphere/capsule), and edit `JEVAING_FIELD` script
+  properties once a Play build has told the editor about them.
+- Scene View and Game panel both render through the real DirectX 11
+  pipeline (one offscreen render target per panel), in Edit/Simulate mode
+  as well as Play, including a real perspective and orthographic free
+  camera with a full move/rotate/scale gizmo.
+- Undo/Redo (Ctrl+Z/Ctrl+Y) for scene edits in the Edit Scene.
+- A Performance panel (Windows menu) with live FPS, GPU draw calls and GPU
+  memory usage.
 - Project/Assets: scans assets/scenes.
 - Project/Hierarchy: create a C++ script, drag it onto any entity, and manage attached scripts in Inspector. Scene files preserve the attachments.
 - Console: receives `Logger` events through an internal sink while stdout/stderr still work.
@@ -65,9 +84,7 @@ The editor currently provides:
 - Windows menu: show/hide editor panels from the top menu bar.
 - Unsaved scene warning before closing the editor, closing a project or loading another project/scene.
 - Build Settings: Windows Desktop x64 build and target availability display.
-- Building requires explicitly trusting the opened project's CMake scripts. Project and asset paths are confined to the project directory.
-
-Known editor limitation: Scene/Game are not yet final D3D11 offscreen runtime render targets. They are MVP editor previews for selection, camera framing, primitive layout and physics feedback.
+- Building requires explicitly trusting the opened project's CMake scripts (a popup on first Play/Build; `--passive`/`--smoke-*` automation modes never bypass it on their own). Project and asset paths are confined to the project directory.
 
 ## Project Template
 
@@ -214,8 +231,6 @@ Core and physics:
 .\bin\Debug\JevaingSandbox.exe --physics-hierarchy-test
 ```
 
-0.0.14:
-
 ```powershell
 .\bin\Debug\JevaingSandbox.exe --build-target-info
 .\bin\Debug\JevaingSandbox.exe --gamepad-test
@@ -224,7 +239,16 @@ Core and physics:
 .\bin\Debug\JevaingSandbox.exe --playmode-restore-test
 .\bin\Debug\JevaingSandbox.exe --windows-build-test
 .\bin\Debug\JevaingSandbox.exe --xbox-build-environment-test
+.\bin\Debug\JevaingSandbox.exe --component-roundtrip-test
+.\bin\Debug\JevaingSandbox.exe --gameplay-api-test
+.\bin\Debug\JevaingSandbox.exe --undo-snapshot-benchmark
+.\bin\Debug\JevaingSandbox.exe --offscreen-resize-test
+.\bin\Debug\JevaingSandbox.exe --draw-call-count-test
+.\bin\Debug\JevaingSandbox.exe --font-render-test
 .\bin\Debug\JevaingEditor.exe --editor-info
+.\bin\Debug\JevaingEditor.exe --collider-math-test
+.\bin\Debug\JevaingEditor.exe --collider-selection-test
+.\bin\Debug\JevaingEditor.exe --icon-tool-test
 ```
 
 Visual/editor tests still require a person. A passing exit code only means the runtime initialized, ran and shut down cleanly.

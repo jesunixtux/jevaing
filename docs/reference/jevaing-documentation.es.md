@@ -1,17 +1,28 @@
 # Documentacion de Jevaing
 
-Version: `0.0.14`
+Version: `0.0.15`
 Estado: prototipo temprano, no listo para produccion
 
 Tutorial actualizado: [crear y arrastrar scripts C++](TUTORIAL-SCRIPTS.es.md). **Play** compila y ejecuta el juego con la escena abierta; **Simulate Scene** ejecuta la física dentro del editor sin compilar C++.
 
 Guía: [añadir y probar físicas 2D y 3D](TUTORIAL-FISICAS.es.md).
 
+Actualización 2026-12-14 (0.0.15, "Stability Pass"): se corrigieron bugs de
+pérdida de datos y de rendimiento en Deshacer/Rehacer; el modo Ortho de
+Scene View ya usa una cámara ortográfica real; la edición de colliders
+resuelve el componente exacto seleccionado en el Inspector; nuevo panel de
+Rendimiento (FPS/draw calls/memoria de GPU en vivo); los draw calls 2D
+ahora se agrupan por textura; `--passive` ya no concede confianza de
+proyecto sin necesitarla; `JEVAING_FIELD` expone campos de `Behaviour` en
+el Inspector mediante un manifiesto que escribe la propia build de Play;
+renderizado real de fuentes TrueType/OpenType vía `stb_truetype`. Ver
+`CHANGELOG.md` para la lista completa.
+
 ## 1. Vision General
 
 Jevaing es un motor experimental de videojuegos escrito en C++17 y construido con CMake. Su objetivo actual es entregar una base pequena pero usable para juegos independientes, samples externos, herramientas de editor, render 2D/3D, fisica y preparacion temprana de targets de plataforma.
 
-Jevaing 0.0.14 vuelve mas funcional el prototipo del editor y mantiene la base de fisica de 0.0.10. El motor puede compilar un ejecutable externo de juego mediante una plantilla de proyecto, y el editor puede abrir, editar, previsualizar, reproducir, pausar, avanzar frame a frame, guardar, compilar un proyecto, navegar la camara de Scene y descartar los cambios hechos durante Play Mode al hacer Stop.
+Jevaing 0.0.15 es una ronda de finalización y estabilidad sobre el editor de 0.0.14, manteniendo la base de fisica de 0.0.10. El motor puede compilar un ejecutable externo de juego mediante una plantilla de proyecto, y el editor puede abrir, editar, previsualizar (con el pipeline real de DirectX 11), reproducir, pausar, avanzar frame a frame, guardar, compilar un proyecto, navegar la camara de Scene (perspectiva y ortográfica), deshacer/rehacer ediciones, y descartar los cambios hechos durante Play Mode al hacer Stop.
 
 El proyecto mantiene intencionalmente APIs neutrales. El codigo de juego usa conceptos de Jevaing como `Scene`, componentes, `Graphics2D`, `Graphics3D`, `PhysicsWorld2D`, `PhysicsWorld3D` e `Input`. Detalles de plataforma o backend como Win32, DirectX, XInput, Box2D, Jolt, ImGui, UWP o GDK no se exponen en la API publica.
 
@@ -210,7 +221,7 @@ Los paneles Scene y Game del editor se dibujan con el pipeline real de DirectX 1
 
 ## 10. Fisica
 
-Jevaing 0.0.10/0.0.14 mantiene la fisica detras de APIs publicas neutrales.
+Jevaing 0.0.10/0.0.15 mantiene la fisica detras de APIs publicas neutrales.
 
 Fisica 2D:
 

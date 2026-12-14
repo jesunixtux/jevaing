@@ -124,7 +124,8 @@ int main(int argc, char** argv)
     BigBearGummyDemo game;
 
     Jevaing::GameConfig config;
-    config.Title = "Jevaing 0.0.9 - TBD Sandbox";
+    config.Title = std::string("Jevaing ") + Jevaing::GetVersion() + " - " +
+        Jevaing::GetCodename() + " Sandbox";
     config.Width = 1280;
     config.Height = 720;
 

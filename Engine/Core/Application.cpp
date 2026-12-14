@@ -1200,6 +1200,61 @@ namespace Jevaing::Internal
                 ok = false;
             }
 
+            // UIText's FontPath end to end: AttachEntityAssets must
+            // resolve it the same way it resolves sprite/image textures,
+            // and it must survive a save/load round-trip through the
+            // .scene text format. Uses the system fonts folder as the
+            // asset root directly, needing no test fixture file.
+            {
+                Scene uiScene("font-ui-test");
+                uiScene.SetAssetRoot("C:\\Windows\\Fonts");
+                SceneEntity* entity = uiScene.FindEntity(uiScene.CreateEntity("Label"));
+                entity->RectTransform = RectTransformComponent{};
+                entity->UIText = UITextComponent{};
+                entity->UIText->Text = "Hola";
+                entity->UIText->FontPath = "arial.ttf";
+                std::string attachError;
+                uiScene.RefreshAssets(entity->Id, &attachError);
+                if (!entity->UIText->FontAsset || entity->UIText->FontAsset->Empty())
+                {
+                    Logger::Error("Font render test: UIText.FontPath did not resolve to a loaded Font (" +
+                        attachError + ").");
+                    ok = false;
+                }
+
+                const std::filesystem::path sceneFile =
+                    std::filesystem::temp_directory_path() / "jevaing-font-ui-test.scene";
+                std::string saveError;
+                if (!uiScene.Save(sceneFile.string(), saveError))
+                {
+                    Logger::Error("Font render test: could not save the UIText font scene (" + saveError + ").");
+                    ok = false;
+                }
+                Scene reloaded;
+                std::string loadError;
+                const bool loaded = reloaded.Load(sceneFile.string(), "C:\\Windows\\Fonts", loadError);
+                std::error_code removeError;
+                std::filesystem::remove(sceneFile, removeError);
+                std::filesystem::remove(
+                    std::filesystem::path(sceneFile.string() + ".bak"), removeError);
+                if (!loaded)
+                {
+                    Logger::Error("Font render test: could not reload the UIText font scene (" + loadError + ").");
+                    ok = false;
+                }
+                else
+                {
+                    const SceneEntity& back = reloaded.GetEntities().front();
+                    if (!back.UIText || back.UIText->FontPath != "arial.ttf" ||
+                        !back.UIText->FontAsset || back.UIText->FontAsset->Empty())
+                    {
+                        Logger::Error("Font render test: UIText.FontPath/FontAsset did not "
+                            "survive a save/load round-trip.");
+                        ok = false;
+                    }
+                }
+            }
+
             ID3D11Device* device = nullptr;
             ID3D11DeviceContext* context = nullptr;
             D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;

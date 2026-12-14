@@ -1,6 +1,6 @@
 # Changelog / Registro de cambios
 
-## Unreleased
+## 0.0.15 — Finalization & Stability Pass (2026-12-14)
 
 - Batch 2D draw calls: `D3D11Renderer::Flush2DDrawCommands` now merges a
   run of consecutive quads/sprites/triangles that share the same texture

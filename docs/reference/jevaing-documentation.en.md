@@ -1,11 +1,21 @@
 # Jevaing Documentation
 
-Version: `0.0.14`
+Version: `0.0.15`
 Status: early prototype, not production ready
 
 Script workflow: create a named C++ file in Project, attach it to a Hierarchy entity, then press Play to compile and run the game with the open scene. `Simulate Scene` runs physics in the editor without compiling C++. See the [script tutorial](TUTORIAL-SCRIPTS.es.md).
 
 2026-11-25 update: project names and paths are validated; project/scene saves retain a backup; Windows export requires explicit trust for project CMake scripts, stages selected scenes and can run a two-frame export smoke test. Editor Play compiles the project's own C/C++ code and runs the real compiled game against a temporary copy of the open scene (so unsaved changes play too, without modifying the scene file). C ABI v1 remains experimental. See `TESTING.md` for executed checks.
+
+2026-12-14 update (0.0.15, "Stability Pass"): fixed Undo/Redo data-loss and
+performance bugs; Scene View's Orthographic toggle now uses a real
+orthographic camera; collider editing now resolves the exact
+Inspector-selected component; a Performance panel shows live FPS/draw
+calls/GPU memory; 2D draw calls are now batched by texture; `--passive`
+no longer carries unnecessary project-trust auto-grant; `JEVAING_FIELD`
+exposes `Behaviour` fields in the Inspector via a Play-build manifest;
+real TrueType/OpenType font rendering via `stb_truetype`. See
+`CHANGELOG.md` for the full list.
 
 The experimental C ABI now covers basic scenes, entities, box physics and textures. An optional Windows native module loader supports versioned C interfaces, dependency manifests and host services. Neither feature is a complete SDK or mod system.
 
@@ -15,7 +25,7 @@ An optional content-only mod resolver can mount compatible asset/map packages wi
 
 Jevaing is an experimental C++17 game engine built with CMake. Its current focus is to provide a small but usable foundation for standalone games, engine samples, editor tooling, 2D/3D rendering, physics, and early platform target preparation.
 
-Jevaing 0.0.14 makes the editor prototype more functional while keeping the 0.0.10 physics foundation in place. The engine can build an external game executable through a generated project template, and the editor can open, edit, preview, play, pause, step, save, build a project, navigate the Scene view camera, and discard Play Mode changes on Stop.
+Jevaing 0.0.15 is a finalization and stability pass over the 0.0.14 editor while keeping the 0.0.10 physics foundation in place. The engine can build an external game executable through a generated project template, and the editor can open, edit, preview (through the real DirectX 11 pipeline), play, pause, step, save, build a project, navigate the Scene view camera (perspective and orthographic), undo/redo edits, and discard Play Mode changes on Stop.
 
 The project intentionally keeps engine APIs neutral. Client code uses Jevaing concepts such as `Scene`, components, `Graphics2D`, `Graphics3D`, `PhysicsWorld2D`, `PhysicsWorld3D`, and `Input`. Platform or backend details such as Win32, DirectX, XInput, Box2D, Jolt, ImGui, UWP, or GDK are not exposed through the public API.
 
@@ -214,7 +224,7 @@ The editor's Scene and Game panels render with the real DirectX 11 pipeline thro
 
 ## 10. Physics
 
-Jevaing 0.0.10/0.0.14 keeps physics behind neutral public APIs.
+Jevaing 0.0.10/0.0.15 keeps physics behind neutral public APIs.
 
 2D physics:
 

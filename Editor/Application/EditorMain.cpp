@@ -1204,6 +1204,24 @@ namespace
         return texture;
     }
 
+    // Baked at a fixed pixel height; DrawText2D scales the atlas to
+    // whatever FontSize a UIText component is set to at draw time, same as
+    // the built-in bitmap font. Matches AttachEntityAssets' own bake size
+    // (Engine/Core/Scene.cpp) so the editor preview and Play use the same
+    // cached atlas instead of baking it twice.
+    std::shared_ptr<const Jevaing::Font> LoadProjectFont(const std::string& relativePath)
+    {
+        if (!g_editor.HasProject || relativePath.empty()) return {};
+        const std::filesystem::path root =
+            std::filesystem::path(g_editor.Project.ProjectDirectory) /
+            g_editor.Project.AssetRoot;
+        std::string error;
+        auto font = Jevaing::Assets::LoadFont((root / relativePath).string(), 48.0f, &error);
+        if (!font && !error.empty())
+            Jevaing::Internal::Logger::Warning(error);
+        return font;
+    }
+
     Jevaing::Scene& EditableScene()
     {
         return g_editor.Playing && !g_editor.PlayingExternal
@@ -2709,6 +2727,35 @@ namespace
             if (ImGui::DragFloat("Font Size", &entity->UIText->FontSize, 1.0f, 4.0f, 200.0f))
                 MarkSceneChanged();
             if (ImGui::Checkbox("Raycast Target##Text", &entity->UIText->RaycastTarget)) MarkSceneChanged();
+            ImGui::InputText("Font (.ttf/.otf)", &entity->UIText->FontPath);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+            {
+                entity->UIText->FontAsset = LoadProjectFont(entity->UIText->FontPath);
+                MarkSceneChanged();
+            }
+            ImGui::SameLine();
+            TextDisabledWrapped("Empty = built-in 5x7 bitmap font.");
+            if (!g_editor.ProjectSelectedAsset.empty())
+            {
+                const std::string selectedExtension =
+                    LowerName(std::filesystem::path(g_editor.ProjectSelectedAsset).extension().string());
+                if ((selectedExtension == ".ttf" || selectedExtension == ".otf") &&
+                    ImGui::SmallButton("Use selected font"))
+                {
+                    const std::filesystem::path assetRoot =
+                        std::filesystem::path(g_editor.Project.ProjectDirectory) /
+                        g_editor.Project.AssetRoot;
+                    std::error_code ec;
+                    const std::filesystem::path relative = std::filesystem::relative(
+                        g_editor.ProjectSelectedAsset, assetRoot, ec);
+                    if (!ec)
+                    {
+                        entity->UIText->FontPath = relative.string();
+                        entity->UIText->FontAsset = LoadProjectFont(entity->UIText->FontPath);
+                        MarkSceneChanged();
+                    }
+                }
+            }
         }
 
         if (entity->UIButton && ComponentHeader("Button", &entity->UIButton))
