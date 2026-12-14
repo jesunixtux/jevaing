@@ -185,6 +185,14 @@ namespace
         Jevaing::BoxCollider3DComponent ColliderDragBox3DStart;
         Jevaing::SphereCollider3DComponent ColliderDragSphere3DStart;
         Jevaing::CapsuleCollider3DComponent ColliderDragCapsule3DStart;
+        // Visual Canvas/RectTransform editor (0.0.15): shown automatically
+        // (no toggle needed) whenever the selected entity resolves a UI
+        // rect, in both 2D and 3D Scene View. 0 = none, 1-4 = corners
+        // (see RectHandle enum), 5 = move (drag the body).
+        int RectEditHandle = 0;
+        Jevaing::EntityId RectDragEntity = Jevaing::InvalidEntityId;
+        ImVec2 RectDragMouse = {};
+        Jevaing::RectTransformComponent RectDragStart;
         Jevaing::Internal::BuildSettings BuildSettings;
         std::vector<ConsoleEntry> Console;
         bool ShowInfoLogs = true;
@@ -1062,7 +1070,11 @@ namespace
         g_editor.ProjectSelection.clear();
         g_editor.ProjectSearch.clear();
         g_editor.BuildSettings.StartupScene = config.StartupScene;
-        g_editor.BuildSettings.ScenesInBuild = { config.StartupScene };
+        // Falls back to just the startup scene only for a project saved
+        // before ScenesInBuild was persisted; a real saved list (even one
+        // that only contains the startup scene) is trusted as-is.
+        g_editor.BuildSettings.ScenesInBuild = !config.ScenesInBuild.empty()
+            ? config.ScenesInBuild : std::vector<std::string>{ config.StartupScene };
         g_editor.BuildSettings.TrustProjectBuildScripts = false;
         const std::string recent = std::filesystem::absolute(projectPath).string();
         g_editor.RecentProjects.erase(std::remove(g_editor.RecentProjects.begin(),
@@ -4799,6 +4811,204 @@ namespace
         return dx * dx + dy * dy <= radius * radius;
     }
 
+    // --- Visual Canvas/RectTransform editor (0.0.15) ------------------------
+    // Shown automatically whenever the selected entity resolves a UI rect
+    // (Scene::ComputeUIRect), in both 2D and 3D Scene View, instead of the
+    // normal move/rotate/scale gizmo: a RectTransform has no meaningful 3D
+    // position to show a world gizmo for, and Unity's own Scene View shows
+    // rect handles for UI elements the same way.
+    enum RectHandle
+    {
+        RectHandleNone = 0,
+        RectHandleTopLeft = 1,
+        RectHandleTopRight = 2,
+        RectHandleBottomRight = 3,
+        RectHandleBottomLeft = 4,
+        RectHandleMove = 5
+    };
+
+    // NDC (-1..1, +Y up) to Scene View screen pixels, over the full
+    // render-target rect (origin..origin+size): matches exactly how
+    // Scene::Render(Graphics2D&, ...) places UI (screen-space, independent
+    // of the 3D/2D world camera), so the gizmo always lines up with the
+    // real render.
+    ImVec2 UIRectPointToScreen(const Jevaing::Vec2& ndc, const ImVec2& origin, const ImVec2& size)
+    {
+        return { origin.x + (ndc.X * 0.5f + 0.5f) * size.x,
+                 origin.y + (1.0f - (ndc.Y * 0.5f + 0.5f)) * size.y };
+    }
+
+    // Screen-pixel delta to the UI pixel units AnchoredPosition/SizeDelta
+    // are stored in, for a given Canvas's reference resolution: the inverse
+    // of Scene::ComputeUIRect's own NDC conversion (Center/Size scale by
+    // 2/resolution per axis), verified by --ui-rect-math-test.
+    Jevaing::Vec2 ScreenDeltaToUIPixels(const ImVec2& delta, const ImVec2& size,
+        const Jevaing::Vec2& referenceResolution)
+    {
+        return {
+            (delta.x / size.x) * referenceResolution.X,
+            -(delta.y / size.y) * referenceResolution.Y
+        };
+    }
+
+    bool SelectUIEntityAtPoint(const ImVec2& point, const ImVec2& origin, const ImVec2& size)
+    {
+        Jevaing::Scene& scene = EditableScene();
+        const std::vector<Jevaing::SceneEntity>& entities = scene.GetEntities();
+        // Reverse order: later entities draw on top (matches the sorting-
+        // order-independent fallback used everywhere else for click-to-select).
+        for (auto it = entities.rbegin(); it != entities.rend(); ++it)
+        {
+            if (!it->RectTransform || (!it->UIImage && !it->UIText && !it->UIButton)) continue;
+            const auto rect = scene.ComputeUIRect(it->Id);
+            if (!rect) continue;
+            const Jevaing::Vec2 halfSize = { rect->Size.X * 0.5f, rect->Size.Y * 0.5f };
+            const ImVec2 topLeft = UIRectPointToScreen(
+                { rect->Center.X - halfSize.X, rect->Center.Y + halfSize.Y }, origin, size);
+            const ImVec2 bottomRight = UIRectPointToScreen(
+                { rect->Center.X + halfSize.X, rect->Center.Y - halfSize.Y }, origin, size);
+            if (point.x >= topLeft.x && point.x <= bottomRight.x &&
+                point.y >= topLeft.y && point.y <= bottomRight.y)
+            {
+                g_editor.SelectedEntity = it->Id;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True when the mouse is over one of the currently selected entity's own
+    // RectTransform handles: those sit exactly on the rect's boundary, so
+    // without this check a click there would also match the plain
+    // click-to-select hit test (SelectUIEntityAtPoint) and immediately
+    // re-process the selection in the same frame, suppressing the drag
+    // before it starts — the same conflict HitTransformGizmo/
+    // overTransformGizmo already guards against for the move/rotate/scale
+    // gizmo.
+    bool HitRectTransformHandle(const ImVec2& mouse, const ImVec2& origin, const ImVec2& size)
+    {
+        const auto rect = EditableScene().ComputeUIRect(g_editor.SelectedEntity);
+        if (!rect) return false;
+        const Jevaing::Vec2 halfSize = { rect->Size.X * 0.5f, rect->Size.Y * 0.5f };
+        const ImVec2 corners[4] = {
+            UIRectPointToScreen({ rect->Center.X - halfSize.X, rect->Center.Y + halfSize.Y }, origin, size),
+            UIRectPointToScreen({ rect->Center.X + halfSize.X, rect->Center.Y + halfSize.Y }, origin, size),
+            UIRectPointToScreen({ rect->Center.X + halfSize.X, rect->Center.Y - halfSize.Y }, origin, size),
+            UIRectPointToScreen({ rect->Center.X - halfSize.X, rect->Center.Y - halfSize.Y }, origin, size)
+        };
+        for (const ImVec2& corner : corners)
+            if (PointNear(mouse, corner, 8.0f)) return true;
+        return false;
+    }
+
+    void RenderRectTransformEditHandles(ImDrawList* drawList, const ImVec2& mouse,
+        const ImVec2& origin, const ImVec2& size, bool allowInput)
+    {
+        Jevaing::Scene& editScene = EditableScene();
+        const Jevaing::SceneEntity* entity = editScene.FindEntity(g_editor.SelectedEntity);
+        if (!entity || !entity->RectTransform) return;
+        const auto rect = editScene.ComputeUIRect(entity->Id);
+        if (!rect) return;
+
+        const Jevaing::Vec2 halfSize = { rect->Size.X * 0.5f, rect->Size.Y * 0.5f };
+        const ImVec2 topLeft = UIRectPointToScreen(
+            { rect->Center.X - halfSize.X, rect->Center.Y + halfSize.Y }, origin, size);
+        const ImVec2 topRight = UIRectPointToScreen(
+            { rect->Center.X + halfSize.X, rect->Center.Y + halfSize.Y }, origin, size);
+        const ImVec2 bottomRight = UIRectPointToScreen(
+            { rect->Center.X + halfSize.X, rect->Center.Y - halfSize.Y }, origin, size);
+        const ImVec2 bottomLeft = UIRectPointToScreen(
+            { rect->Center.X - halfSize.X, rect->Center.Y - halfSize.Y }, origin, size);
+
+        const ImU32 outline = IM_COL32(120, 200, 255, 255);
+        drawList->AddQuad(topLeft, topRight, bottomRight, bottomLeft, outline, 1.5f);
+
+        int hoveredHandle = RectHandleNone;
+        if (g_editor.RectDragEntity == entity->Id && g_editor.RectEditHandle != RectHandleNone)
+        {
+            hoveredHandle = g_editor.RectEditHandle;
+        }
+        else if (allowInput)
+        {
+            if (PointNear(mouse, topLeft, 8.0f)) hoveredHandle = RectHandleTopLeft;
+            else if (PointNear(mouse, topRight, 8.0f)) hoveredHandle = RectHandleTopRight;
+            else if (PointNear(mouse, bottomRight, 8.0f)) hoveredHandle = RectHandleBottomRight;
+            else if (PointNear(mouse, bottomLeft, 8.0f)) hoveredHandle = RectHandleBottomLeft;
+            else if (mouse.x >= topLeft.x && mouse.x <= bottomRight.x &&
+                mouse.y >= topLeft.y && mouse.y <= bottomRight.y)
+                hoveredHandle = RectHandleMove;
+        }
+
+        if (allowInput && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hoveredHandle != RectHandleNone)
+        {
+            g_editor.RectEditHandle = hoveredHandle;
+            g_editor.RectDragEntity = entity->Id;
+            g_editor.RectDragMouse = mouse;
+            g_editor.RectDragStart = *entity->RectTransform;
+        }
+
+        Jevaing::SceneEntity* dragged = editScene.FindEntity(g_editor.RectDragEntity);
+        if (dragged && dragged->RectTransform && g_editor.RectEditHandle != RectHandleNone)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            {
+                *dragged->RectTransform = g_editor.RectDragStart;
+                g_editor.RectEditHandle = RectHandleNone;
+                g_editor.RectDragEntity = Jevaing::InvalidEntityId;
+                MarkSceneChanged();
+            }
+            else if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                const ImVec2 screenDelta(mouse.x - g_editor.RectDragMouse.x, mouse.y - g_editor.RectDragMouse.y);
+                const Jevaing::Vec2 uiDelta =
+                    ScreenDeltaToUIPixels(screenDelta, size, rect->ReferenceResolution);
+                const int handle = g_editor.RectEditHandle;
+                const Jevaing::RectTransformComponent& start = g_editor.RectDragStart;
+                if (handle == RectHandleMove)
+                {
+                    dragged->RectTransform->AnchoredPosition = {
+                        start.AnchoredPosition.X + uiDelta.X,
+                        start.AnchoredPosition.Y + uiDelta.Y
+                    };
+                }
+                else
+                {
+                    const float signX = (handle == RectHandleTopRight || handle == RectHandleBottomRight) ? 1.0f : -1.0f;
+                    const float signY = (handle == RectHandleTopLeft || handle == RectHandleTopRight) ? 1.0f : -1.0f;
+                    dragged->RectTransform->AnchoredPosition.X =
+                        ApplyColliderAxisOffset(start.AnchoredPosition.X, uiDelta.X);
+                    dragged->RectTransform->SizeDelta.X =
+                        ApplyColliderAxisSize(start.SizeDelta.X, uiDelta.X, signX);
+                    dragged->RectTransform->AnchoredPosition.Y =
+                        ApplyColliderAxisOffset(start.AnchoredPosition.Y, uiDelta.Y);
+                    dragged->RectTransform->SizeDelta.Y =
+                        ApplyColliderAxisSize(start.SizeDelta.Y, uiDelta.Y, signY);
+                }
+                MarkSceneChanged();
+            }
+            else
+            {
+                g_editor.RectEditHandle = RectHandleNone;
+                g_editor.RectDragEntity = Jevaing::InvalidEntityId;
+            }
+        }
+
+        const ImU32 handleColor = IM_COL32(255, 210, 70, 255);
+        auto drawHandle = [&](const ImVec2& point, int id)
+        {
+            const bool isHovered = id == hoveredHandle;
+            const float half = isHovered ? 7.0f : 5.5f;
+            drawList->AddRectFilled({ point.x - half, point.y - half }, { point.x + half, point.y + half },
+                handleColor, 1.0f);
+            drawList->AddRect({ point.x - half, point.y - half }, { point.x + half, point.y + half },
+                IM_COL32(40, 30, 10, 255), 1.0f);
+        };
+        drawHandle(topLeft, RectHandleTopLeft);
+        drawHandle(topRight, RectHandleTopRight);
+        drawHandle(bottomRight, RectHandleBottomRight);
+        drawHandle(bottomLeft, RectHandleBottomLeft);
+    }
+
     void SceneGizmoPoints(const ImVec2& origin, const ImVec2& size,
         ImVec2& center, ImVec2& x, ImVec2& y, ImVec2& z)
     {
@@ -5087,20 +5297,31 @@ namespace
             IsOverSceneOrientationGizmo(mouse, origin, size);
         const bool overTransformGizmo =
             HitTransformGizmo(mouse, center, scale, offset) != GizmoAxisNone;
+        const bool overRectHandle = HitRectTransformHandle(mouse, origin, size);
         bool selectedThisFrame = false;
-        if (hovered && !overOrientationGizmo && !overTransformGizmo &&
+        if (hovered && !overOrientationGizmo && !overTransformGizmo && !overRectHandle &&
             !io.KeyAlt && g_editor.SceneTool != 0 &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
             g_editor.SelectedEntity = Jevaing::InvalidEntityId;
-            std::vector<Jevaing::SceneEntity>& entities = EditableScene().GetEntities();
-            for (auto it = entities.rbegin(); it != entities.rend(); ++it)
+            // UI (Canvas) elements are screen-space overlays drawn on top of
+            // everything else, so clicking one takes priority over whatever
+            // world object happens to be behind it.
+            if (SelectUIEntityAtPoint(mouse, origin, size))
             {
-                if (PointInEntityRect(mouse, *it, center, scale, offset))
+                selectedThisFrame = true;
+            }
+            else
+            {
+                std::vector<Jevaing::SceneEntity>& entities = EditableScene().GetEntities();
+                for (auto it = entities.rbegin(); it != entities.rend(); ++it)
                 {
-                    g_editor.SelectedEntity = it->Id;
-                    selectedThisFrame = true;
-                    break;
+                    if (PointInEntityRect(mouse, *it, center, scale, offset))
+                    {
+                        g_editor.SelectedEntity = it->Id;
+                        selectedThisFrame = true;
+                        break;
+                    }
                 }
             }
         }
@@ -5135,6 +5356,8 @@ namespace
         const bool allowGizmoInput = hovered && !overOrientationGizmo && !io.KeyAlt && !selectedThisFrame;
         if (g_editor.ColliderEditTarget != ColliderEditKind::None)
             RenderColliderEditHandles(drawList, mouse, center, scale, offset, allowGizmoInput);
+        else if (EditableScene().ComputeUIRect(g_editor.SelectedEntity))
+            RenderRectTransformEditHandles(drawList, mouse, origin, size, allowGizmoInput);
         else
             RenderTransformGizmo(drawList, mouse, center, scale, offset, allowGizmoInput);
         drawList->PopClipRect();
@@ -5463,6 +5686,10 @@ namespace
             [&](Jevaing::Internal::D3D11Renderer& renderer)
             {
                 scene.Render(static_cast<Jevaing::Graphics3D&>(renderer), &camera);
+                // Canvas/UI is screen-space overlay, independent of the 3D
+                // camera, same as the Game panel; this is what lets Canvas
+                // elements be seen and visually edited in 3D Scene View too.
+                scene.Render(static_cast<Jevaing::Graphics2D&>(renderer));
             });
     }
 
@@ -6894,18 +7121,37 @@ namespace
                 auto& selected = g_editor.BuildSettings.ScenesInBuild;
                 bool enabled = std::find(selected.begin(), selected.end(), scene) != selected.end();
                 const bool startup = g_editor.BuildSettings.StartupScene == scene;
+                bool changed = false;
                 if (startup) ImGui::BeginDisabled();
                 if (ImGui::Checkbox(scene.c_str(), &enabled))
                 {
                     if (enabled) selected.push_back(scene);
                     else selected.erase(std::remove(selected.begin(), selected.end(), scene), selected.end());
+                    changed = true;
                 }
                 if (startup) ImGui::EndDisabled();
                 if (enabled)
                 {
                     ImGui::SameLine();
                     if (ImGui::RadioButton(("Startup##" + scene).c_str(), startup))
+                    {
                         g_editor.BuildSettings.StartupScene = scene;
+                        changed = true;
+                    }
+                }
+                // Persisted immediately (there is no separate "Save Build
+                // Settings" button): a scene missing here is the exact bug
+                // that silently breaks a runtime SceneManager::LoadScene
+                // call in every future Play/Build until someone notices.
+                if (changed)
+                {
+                    g_editor.Project.ScenesInBuild = g_editor.BuildSettings.ScenesInBuild;
+                    g_editor.Project.StartupScene = g_editor.BuildSettings.StartupScene;
+                    const std::filesystem::path projectFile =
+                        std::filesystem::path(g_editor.Project.ProjectDirectory) / "jevaing.project";
+                    std::string saveError;
+                    if (!Jevaing::Project::Save(projectFile.string(), g_editor.Project, saveError))
+                        Jevaing::Internal::Logger::Error("Could not save Build Settings: " + saveError);
                 }
             }
             if (scanError) ImGui::TextUnformatted("Cannot scan scene directory.");
@@ -8310,6 +8556,73 @@ namespace
         return ok ? 0 : 2;
     }
 
+    // Regression test for the visual Canvas/RectTransform editor (0.0.15):
+    // confirms Scene::ComputeUIRect's NDC output follows the exact linear
+    // relationship the editor's drag math (ScreenDeltaToUIPixels) assumes
+    // and inverts, so a mouse drag always moves/resizes a Canvas element by
+    // the amount it visually appears to move/resize, in both directions.
+    int RunUIRectMathTest()
+    {
+        Jevaing::Scene scene("UIRectMathTest");
+        const Jevaing::EntityId canvasId = scene.CreateEntity("Canvas");
+        Jevaing::SceneEntity* canvasEntity = scene.FindEntity(canvasId);
+        canvasEntity->Canvas = Jevaing::CanvasComponent{};
+        canvasEntity->Canvas->ReferenceResolution = { 1920.0f, 1080.0f };
+
+        const Jevaing::EntityId panelId = scene.CreateEntity("Panel");
+        scene.SetParent(panelId, canvasId);
+        const Jevaing::EntityId detachedId = scene.CreateEntity("Detached");
+
+        // Every CreateEntity/SetParent call above may reallocate the
+        // entities vector, invalidating earlier raw pointers; only resolve
+        // pointers after every entity that will be created has been.
+        Jevaing::SceneEntity* panel = scene.FindEntity(panelId);
+        panel->RectTransform = Jevaing::RectTransformComponent{};
+        panel->RectTransform->AnchorMin = { 0.5f, 0.5f };
+        panel->RectTransform->AnchorMax = { 0.5f, 0.5f };
+        panel->RectTransform->Pivot = { 0.5f, 0.5f };
+        panel->RectTransform->SizeDelta = { 400.0f, 200.0f };
+        panel->RectTransform->AnchoredPosition = { 0.0f, 0.0f };
+        panel->UIImage = Jevaing::UIImageComponent{};
+        scene.FindEntity(detachedId)->UIImage = Jevaing::UIImageComponent{};
+
+        bool ok = true;
+        ok &= CheckClose(scene.ComputeUIRect(detachedId).has_value() ? 1.0f : 0.0f, 0.0f,
+            "An entity with no RectTransform must not resolve a UI rect");
+
+        const auto before = scene.ComputeUIRect(panelId);
+        if (!before)
+        {
+            Jevaing::Internal::Logger::Error("UI rect math test: a valid Canvas child did not resolve a UI rect.");
+            return 2;
+        }
+        ok &= CheckClose(before->Size.X, 400.0f * 2.0f / 1920.0f, "Panel width in NDC before any drag");
+        ok &= CheckClose(before->Size.Y, 200.0f * 2.0f / 1080.0f, "Panel height in NDC before any drag");
+        ok &= CheckClose(before->Center.X, 0.0f, "Centered panel starts at NDC X=0");
+        ok &= CheckClose(before->Center.Y, 0.0f, "Centered panel starts at NDC Y=0");
+
+        // Moving AnchoredPosition by exactly half the reference resolution
+        // must move the rect by exactly 1 NDC unit (half the visible
+        // width/height) — the same linear relationship
+        // ScreenDeltaToUIPixels assumes when converting a mouse drag.
+        panel->RectTransform->AnchoredPosition = { 960.0f, 540.0f };
+        const auto afterMove = scene.ComputeUIRect(panelId);
+        ok &= CheckClose(afterMove->Center.X, before->Center.X + 1.0f, "Moving by half the reference width moves 1 NDC unit in X");
+        ok &= CheckClose(afterMove->Center.Y, before->Center.Y + 1.0f, "Moving by half the reference height moves 1 NDC unit in Y");
+        panel->RectTransform->AnchoredPosition = { 0.0f, 0.0f };
+
+        // Growing SizeDelta by the full reference resolution must grow the
+        // rect by exactly 2 NDC units (the whole visible range) per axis.
+        panel->RectTransform->SizeDelta = { 400.0f + 1920.0f, 200.0f + 1080.0f };
+        const auto afterResize = scene.ComputeUIRect(panelId);
+        ok &= CheckClose(afterResize->Size.X, before->Size.X + 2.0f, "Growing by the full reference width grows 2 NDC units in X");
+        ok &= CheckClose(afterResize->Size.Y, before->Size.Y + 2.0f, "Growing by the full reference height grows 2 NDC units in Y");
+
+        if (ok) Jevaing::Internal::Logger::Info(
+            "[PASS] UI rect NDC math matches the linear relationship the Canvas drag editor depends on");
+        return ok ? 0 : 2;
+    }
+
     int RunEditorInfo()
     {
         Jevaing::Internal::Logger::Info("Editor enabled");
@@ -8344,6 +8657,10 @@ int main(int argc, char** argv)
     if (argc > 1 && std::string(argv[1]) == "--collider-selection-test")
     {
         return RunColliderSelectionTest();
+    }
+    if (argc > 1 && std::string(argv[1]) == "--ui-rect-math-test")
+    {
+        return RunUIRectMathTest();
     }
 
 

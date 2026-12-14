@@ -275,6 +275,10 @@ namespace Jevaing
             {
                 config.Resizable = !(value == "0" || value == "false");
             }
+            else if (key == "sceneInBuild")
+            {
+                config.ScenesInBuild.push_back(value);
+            }
         }
 
         if (config.Name.empty())
@@ -326,6 +330,8 @@ namespace Jevaing
                  << "windowHeight=" << config.DefaultHeight << "\n"
                  << "fullscreen=" << (config.Fullscreen ? 1 : 0) << "\n"
                  << "resizable=" << (config.Resizable ? 1 : 0) << "\n";
+            for (const std::string& scene : config.ScenesInBuild)
+                file << "sceneInBuild=" << scene << "\n";
         }, error);
     }
 

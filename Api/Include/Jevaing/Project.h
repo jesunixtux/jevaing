@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace Jevaing
 {
@@ -11,6 +12,14 @@ namespace Jevaing
         std::string AssetRoot = "Assets";
         std::string SceneRoot = "Scenes";
         std::string ProjectDirectory;
+        // Project-relative .scene paths included in Play builds and
+        // exports, besides StartupScene. Persisted so a scene a running
+        // game switches to at runtime (e.g. SceneManager::LoadScene from a
+        // menu button) is actually staged and loadable, not just whatever
+        // happens to be open in the editor when Play is pressed. Empty
+        // (e.g. a project saved before this existed) falls back to just
+        // StartupScene.
+        std::vector<std::string> ScenesInBuild;
 
         // Project Settings (0.0.15): identity, window and icon metadata for
         // Play and exported builds. All optional; empty/zero means "use the

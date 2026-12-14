@@ -759,7 +759,7 @@ namespace Jevaing
             Vec2 Size;
         };
 
-        UIRect ComputeUIRect(const RectTransformComponent& rect, const CanvasComponent& canvas)
+        UIRect CalculateUIRect(const RectTransformComponent& rect, const CanvasComponent& canvas)
         {
             const Vec2 resolution = {
                 std::max(1.0f, canvas.ReferenceResolution.X),
@@ -803,6 +803,23 @@ namespace Jevaing
             }
             return nullptr;
         }
+    }
+
+    std::optional<Scene::UIRect> Scene::ComputeUIRect(EntityId id) const
+    {
+        const SceneEntity* entity = FindEntity(id);
+        if (!entity || !entity->RectTransform) return std::nullopt;
+        const CanvasComponent* canvas = OwningCanvas(*this, *entity);
+        if (!canvas || canvas->RenderMode == CanvasRenderMode::WorldSpace) return std::nullopt;
+        const auto internalRect = CalculateUIRect(*entity->RectTransform, *canvas);
+        Scene::UIRect result;
+        result.Center = internalRect.Center;
+        result.Size = internalRect.Size;
+        result.ReferenceResolution = {
+            std::max(1.0f, canvas->ReferenceResolution.X),
+            std::max(1.0f, canvas->ReferenceResolution.Y)
+        };
+        return result;
     }
 
     const SceneEntity* Scene::FindPrimaryCamera2D() const
@@ -946,7 +963,7 @@ namespace Jevaing
         {
             const CanvasComponent* canvas = OwningCanvas(*this, *entity);
             if (!canvas || canvas->RenderMode == CanvasRenderMode::WorldSpace) continue;
-            const UIRect rect = ComputeUIRect(*entity->RectTransform, *canvas);
+            const auto rect = CalculateUIRect(*entity->RectTransform, *canvas);
             const Vec2 resolution = {
                 std::max(1.0f, canvas->ReferenceResolution.X),
                 std::max(1.0f, canvas->ReferenceResolution.Y)
@@ -1001,7 +1018,7 @@ namespace Jevaing
                 button.Hovered = button.Pressed = false;
                 continue;
             }
-            const UIRect rect = ComputeUIRect(*entity.RectTransform, *canvas);
+            const auto rect = CalculateUIRect(*entity.RectTransform, *canvas);
             button.Hovered = button.Interactable &&
                 std::fabs(ndc.X - rect.Center.X) <= rect.Size.X * 0.5f &&
                 std::fabs(ndc.Y - rect.Center.Y) <= rect.Size.Y * 0.5f;

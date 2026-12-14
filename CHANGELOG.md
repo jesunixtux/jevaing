@@ -1,5 +1,54 @@
 # Changelog / Registro de cambios
 
+## Unreleased
+
+- Fix a real bug reported directly ("CoinRush2D: the Play button doesn't
+  work"): `ProjectConfig`/`jevaing.project` never persisted "Scenes in
+  Build" at all. The editor's `LoadProject` reset it to just the startup
+  scene on every single project (re)open, silently discarding whatever a
+  user had checked in Build Settings before. Any scene a running game
+  switches to at runtime via `SceneManager::LoadScene` (e.g. CoinRush2D's
+  menu `PLAY` button loading `game.scene`) that wasn't also the currently
+  *open* editor scene was therefore never staged into the Play build or an
+  export, so loading it failed and the compiled game quit. Added
+  `ProjectConfig::ScenesInBuild` (persisted as `sceneInBuild=<path>` lines
+  in `jevaing.project`, one per scene); Build Settings' scene checkboxes
+  now save immediately instead of only living in memory for that editor
+  session. Fixed `Samples/CoinRush2D/jevaing.project` itself to list both
+  of its scenes. Reproduced the original failure first (`--smoke-play`
+  failed with "Failed to open scene file: ...Scenes/game.scene" and "Game
+  exited before Stop"), then verified the fix resolves it with the same
+  command, plus `--project-template-test`/`--gameplay-api-test`/both
+  samples' `--logic-test` showing no regressions.
+
+- Visual Canvas/RectTransform editing in Scene View, in both 2D and 3D
+  project modes (requested directly: "quiero poder editar los canvas de
+  forma visual tanto en 2d como en 3d"). Canvas/UI now renders in 3D Scene
+  View too (previously Graphics2D/UI was never rendered there at all, only
+  in the Game panel); clicking a UI element (Image/Text/Button) in Scene
+  View selects it, taking priority over world objects since UI draws on
+  top; the selected UI element then shows a real rect outline with 4
+  corner handles instead of the normal move/rotate/scale gizmo (which has
+  no meaningful meaning for screen-space UI). Dragging a corner resizes
+  from that corner while the opposite one stays fixed (reusing the same
+  `ApplyColliderAxisOffset`/`ApplyColliderAxisSize` math already proven by
+  the collider editor); dragging the body moves it; Escape cancels.
+  `Scene::ComputeUIRect(EntityId)` is new public API exposing the exact
+  NDC rect/reference-resolution Scene::Render itself uses, so the gizmo
+  always lines up pixel-for-pixel with the real render instead of
+  reimplementing (and risking drifting from) that math. Verified with a
+  new `--ui-rect-math-test` (confirms the linear NDC relationship the
+  editor's drag conversion depends on) and visually in a live editor
+  session (screenshots: rect gizmo exactly bounding real rendered text and
+  a real button, and click-to-select correctly switching between UI
+  elements). Also fixed a real interaction bug found during that visual
+  verification: clicking a handle sitting exactly on the rect's own
+  boundary also matched the plain click-to-select hit test, re-processing
+  selection in the same frame and silently swallowing the drag before it
+  started — the same class of conflict `overTransformGizmo` already
+  guards against for the 3D gizmo, now also guarded for Canvas handles
+  (`overRectHandle`). Full regression suite re-verified with no failures.
+
 ## 0.0.15 — Finalization & Stability Pass (2026-12-14)
 
 - Batch 2D draw calls: `D3D11Renderer::Flush2DDrawCommands` now merges a

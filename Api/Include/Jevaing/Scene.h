@@ -99,6 +99,22 @@ namespace Jevaing
         void Render(Graphics3D& graphics, const PerspectiveCamera* cameraOverride = nullptr);
         void OnUnload();
 
+        // An entity's RectTransform rectangle in NDC (-1..1, matching how it
+        // is actually rendered by Render(Graphics2D&, ...)); used by the
+        // editor's visual Canvas gizmo so it always lines up pixel for pixel
+        // with the real render. nullopt if the entity has no RectTransform
+        // or no owning Canvas (e.g. detached, or the Canvas is World Space).
+        struct UIRect
+        {
+            Vec2 Center;
+            Vec2 Size;
+            // The owning Canvas's reference resolution, needed to convert a
+            // screen-pixel drag into the same pixel units
+            // AnchoredPosition/SizeDelta are stored in.
+            Vec2 ReferenceResolution;
+        };
+        std::optional<UIRect> ComputeUIRect(EntityId id) const;
+
         bool Load(const std::string& path, const std::string& assetRoot, std::string& error);
         bool Save(const std::string& path, std::string& error) const;
 
